@@ -100,6 +100,14 @@ export function toPostgres(text: string): string {
       continue;
     }
     if (quote === '"') {
+      // A backtick-opened identifier must close on a backtick too; otherwise
+      // ``SELECT `key`, `value` FROM settings`` becomes an unterminated quote.
+      if (char === '`') {
+        out += '"';
+        quote = null;
+        index += 1;
+        continue;
+      }
       if (char === '"' && next === '"') {
         out += '""';
         index += 2;
