@@ -218,7 +218,9 @@ async function rawExecute(
 ): Promise<ResultSetHeader> {
   let text = toPostgres(sql);
   if (/^\s*(INSERT|WITH\b[\s\S]*?\bINSERT)\b/i.test(text) && !/\bRETURNING\b/i.test(text)) {
-    text = text.replace(/;?\s*$/, " RETURNING id");
+    // RETURNING * is safe for every table. Some (e.g. user_sessions) have no
+    // `id` column at all, so RETURNING id would break those inserts.
+    text = text.replace(/;?\s*$/, " RETURNING *");
   }
   const result = await executor.query(text, params);
   const first = result.rows[0] as { id?: number | string } | undefined;
