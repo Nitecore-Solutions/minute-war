@@ -39,7 +39,7 @@ export async function POST(req: Request) {
 
   try {
     if (data.intent === "toggle") {
-      await execute("UPDATE ad_config SET enabled = ? WHERE id = ?", [Number(data.enabled), data.id]);
+      await execute("UPDATE ad_config SET enabled = ? WHERE id = ?", [data.enabled === "1", data.id]);
     } else {
       await execute("UPDATE ad_config SET unit_id = ? WHERE id = ?", [data.unitId || null, data.id]);
     }

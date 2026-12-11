@@ -4,7 +4,7 @@ import { verifyToken } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { generateChallengeCode } from "@/lib/ids";
 import { getSetting } from "@/lib/settings";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -97,7 +97,7 @@ export async function POST(req: Request) {
     await query(
       `INSERT INTO challenges
          (code, challenger_id, challenger_name, challenger_score, game_ids, expires_at)
-       VALUES (?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? DAY))`,
+       VALUES ($1, $2, $3, $4, $5, NOW() + ($6 * INTERVAL '1 day'))`,
       [code, session.userId, myName, score, JSON.stringify(gameCodes ?? []), expiryDays]
     );
 

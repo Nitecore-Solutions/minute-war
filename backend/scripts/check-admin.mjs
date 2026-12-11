@@ -10,8 +10,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import mysql from "mysql2/promise";
-import { connectionOptions } from "./lib/db-connection.mjs";
+import { all, closePool } from "./lib/pg.mjs";
 import bcrypt from "bcryptjs";
 
 const backendRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,40 +29,44 @@ if (!email || !password) {
   process.exit(2);
 }
 
-const conn = await mysql.createConnection(connectionOptions(process.env.DATABASE_URL));
+async function main() {
+  try {
+    const rows = await all(
+      "SELECT id, email, name, role, active, password_hash FROM users WHERE email = $1 LIMIT 1",
+      [email.toLowerCase()]
+    );
+    const user = rows[0];
 
-const [rows] = await conn.query(
-  "SELECT id, email, name, role, active, password_hash FROM users WHERE email = ? LIMIT 1",
-  [email.toLowerCase()]
-);
+    if (!user) {
+      console.log(`\n  no account with email ${email}\n`);
+      process.exitCode = 1;
+      return;
+    }
 
-const user = rows[0];
+    if (user.role !== "admin") {
+      console.log(`\n  ${email} exists but has role "${user.role}", not admin\n`);
+      process.exitCode = 1;
+      return;
+    }
 
-if (!user) {
-  console.log(`\n  no account with email ${email}\n`);
-  await conn.end();
-  process.exit(1);
+    if (!user.active) {
+      console.log(`\n  ${email} is DISABLED. Re-enable it from the users list.\n`);
+      process.exitCode = 1;
+      return;
+    }
+
+    const ok = await bcrypt.compare(password, user.password_hash);
+
+    console.log(`\n  email    : ${user.email}`);
+    console.log(`  name     : ${user.name}`);
+    console.log(`  role     : ${user.role}`);
+    console.log(`  active   : ${user.active}`);
+    console.log(`  password : ${ok ? "CORRECT" : "WRONG"}\n`);
+
+    if (!ok) process.exitCode = 1;
+  } finally {
+    await closePool();
+  }
 }
 
-if (user.role !== "admin") {
-  console.log(`\n  ${email} exists but has role "${user.role}", not admin\n`);
-  await conn.end();
-  process.exit(1);
-}
-
-if (!user.active) {
-  console.log(`\n  ${email} is DISABLED. Re-enable it from the users list.\n`);
-  await conn.end();
-  process.exit(1);
-}
-
-const ok = await bcrypt.compare(password, user.password_hash);
-
-console.log(`\n  email    : ${user.email}`);
-console.log(`  name     : ${user.name}`);
-console.log(`  role     : ${user.role}`);
-console.log(`  active   : ${user.active}`);
-console.log(`  password : ${ok ? "CORRECT" : "WRONG"}\n`);
-
-await conn.end();
-process.exit(ok ? 0 : 1);
+await main();

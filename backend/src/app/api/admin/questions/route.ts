@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { execute, query } from "@/lib/db";
 import { requireAdminPage, adminId } from "@/lib/admin";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 
 export const runtime = "nodejs";
 
@@ -126,7 +126,7 @@ export async function POST(req: Request) {
       );
 
       if (Number(usage[0]?.n ?? 0) > 0) {
-        await execute("UPDATE questions SET active = 0 WHERE id = ?", [data.id]);
+        await execute("UPDATE questions SET active = false WHERE id = ?", [data.id]);
         revalidatePath("/admin/questions");
         return back("Already played in a battle, so it was retired instead of deleted");
       }

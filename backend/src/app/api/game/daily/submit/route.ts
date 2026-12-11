@@ -5,7 +5,7 @@ import { query, execute, callProcedure, transaction } from "@/lib/db";
 import { gamesByCode } from "@/lib/games";
 import { coinsForScore } from "@/lib/wallet";
 import { todayIso } from "@/lib/seed";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -107,15 +107,15 @@ export async function POST(req: Request) {
 
       const runId = Number(out.p_run_id);
 
-      // Record each game's score. ON DUPLICATE KEY keeps a re-submit from
+      // Record each game's score. ON CONFLICT keeps a re-submit from
       // creating duplicate rows for the same game.
       for (const item of resolved) {
         await conn.execute(
           `INSERT INTO run_scores (run_id, user_id, game_id, score, duration_ms)
            VALUES (?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             score = GREATEST(score, VALUES(score)),
-             duration_ms = VALUES(duration_ms)`,
+           ON CONFLICT (run_id, game_id) DO UPDATE SET
+             score = GREATEST(run_scores.score, EXCLUDED.score),
+             duration_ms = EXCLUDED.duration_ms`,
           [runId, session.userId, item.gameId, item.score, item.durationMs]
         );
       }
@@ -134,10 +134,8 @@ export async function POST(req: Request) {
         ["p_percentile", "p_rank"]
       );
 
-      // A raw connection returns [rows, fields], unlike the pooled query() helper.
-      // The generic here must extend mysql2's QueryResult tuple shape, which
-      // is why this one cannot use the RowDataPacket convention.
-      const [freshRows] = await conn.query(
+      // Transaction queries return the rows array directly.
+      const freshRows = await conn.query(
         `SELECT total_score, percentile, india_rank, coins_earned
            FROM daily_runs WHERE id = ?`,
         [runId]
@@ -195,7 +193,7 @@ export async function POST(req: Request) {
  */
 async function awardBadges(userId: number): Promise<void> {
   const badges = await query<RowDataPacket & { id: number; criteria: string }>(
-    "SELECT id, criteria FROM badges WHERE active = 1"
+    "SELECT id, criteria FROM badges WHERE active IS TRUE"
   );
   if (badges.length === 0) return;
 
@@ -212,9 +210,9 @@ async function awardBadges(userId: number): Promise<void> {
     `SELECT
        (SELECT COALESCE(MAX(score), 0)    FROM run_scores        WHERE user_id = ?) AS best_game,
        (SELECT COALESCE(SUM(total_score), 0) FROM daily_runs      WHERE user_id = ?) AS total_score,
-       (SELECT COUNT(*)                    FROM daily_runs       WHERE user_id = ? AND completed = 1) AS runs_completed,
+       (SELECT COUNT(*)                    FROM daily_runs       WHERE user_id = ? AND completed IS TRUE) AS runs_completed,
        (SELECT COALESCE(current_streak, 0) FROM streaks          WHERE user_id = ?) AS streak,
-       (SELECT COUNT(*)                    FROM challenge_results WHERE user_id = ? AND won = 1) AS wins,
+       (SELECT COUNT(*)                    FROM challenge_results WHERE user_id = ? AND won IS TRUE) AS wins,
        (SELECT COUNT(*)                    FROM users            WHERE referred_by = ?) AS referrals,
        (SELECT COALESCE(SUM(correct_count), 0) FROM battle_participants WHERE user_id = ?) AS correct,
        (SELECT COALESCE(MAX(india_rank), 999999) FROM daily_runs  WHERE user_id = ?) AS india_rank`,
@@ -237,9 +235,9 @@ async function awardBadges(userId: number): Promise<void> {
   for (const badge of badges) {
     if (!evaluateCriteria(badge.criteria, values)) continue;
 
-    // INSERT IGNORE: the unique key on (user_id, badge_id) means a badge is
+    // ON CONFLICT DO NOTHING: the unique key on (user_id, badge_id) means a badge is
     // only ever awarded once, so re-running this is free.
-    await execute("INSERT IGNORE INTO user_badges (user_id, badge_id) VALUES (?, ?)", [
+    await query("INSERT INTO user_badges (user_id, badge_id) VALUES (?, ?) ON CONFLICT DO NOTHING", [
       userId,
       badge.id,
     ]);

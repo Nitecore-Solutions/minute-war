@@ -1,5 +1,5 @@
 import { query } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 import { listGames } from "@/lib/games";
 import { getIntSetting } from "@/lib/settings";
 
@@ -46,7 +46,7 @@ export default async function AdminGames({
 
   const games = await query<GameRow>(
     `SELECT g.*,
-            (SELECT COUNT(*) FROM questions q WHERE q.game_id = g.id AND q.active = 1) AS question_count,
+            (SELECT COUNT(*) FROM questions q WHERE q.game_id = g.id AND q.active IS TRUE) AS question_count,
             (SELECT COUNT(*) FROM run_scores rs WHERE rs.game_id = g.id)                   AS times_played,
             (SELECT COALESCE(MAX(rs.score), 0) FROM run_scores rs WHERE rs.game_id = g.id)  AS best_score
        FROM mini_games g

@@ -68,7 +68,7 @@ export async function POST(req: Request) {
         const referral = await allocateReferralCode();
 
         try {
-          const [result] = await conn.execute(
+          const result = await conn.execute(
             `INSERT INTO users
                (player_id, email, name, password_hash, city, state,
                 referral_code, referred_by, avatar_seed)
@@ -88,7 +88,7 @@ export async function POST(req: Request) {
           return (result as { insertId: number }).insertId;
         } catch (err) {
           const errCode = (err as { code?: string }).code;
-          if (errCode === "ER_DUP_ENTRY") continue; // id collision, try again
+          if (errCode === "23505" || errCode === "ER_DUP_ENTRY") continue; // id collision, try again
           throw err;
         }
       }

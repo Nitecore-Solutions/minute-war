@@ -19,8 +19,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import mysql from "mysql2/promise";
-import { connectionOptions } from "./lib/db-connection.mjs";
+import { all, run, closePool } from "./lib/pg.mjs";
 
 const backendRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 for (const file of [".env.local", ".env"]) {
@@ -40,18 +39,17 @@ const TEST_INTERSTITIAL = "ca-app-pub-3940256099942544/1033173712";
 const INTERSTITIALS = new Set(["interstitial_result"]);
 
 const turnOff = process.argv.includes("--off");
-const conn = await mysql.createConnection(connectionOptions(process.env.DATABASE_URL));
 
 try {
   if (turnOff) {
-    await conn.query("UPDATE ad_config SET enabled = 0");
+    await run("UPDATE ad_config SET enabled = 0");
     console.log("\n  All ad placements disabled.\n");
   } else {
-    const [rows] = await conn.query("SELECT id, placement FROM ad_config ORDER BY id");
+    const rows = await all("SELECT id, placement FROM ad_config ORDER BY id");
 
     for (const row of rows) {
       const unitId = INTERSTITIALS.has(row.placement) ? TEST_INTERSTITIAL : TEST_BANNER;
-      await conn.query("UPDATE ad_config SET unit_id = ?, enabled = 1 WHERE id = ?", [
+      await run("UPDATE ad_config SET unit_id = $1, enabled = 1 WHERE id = $2", [
         unitId,
         row.id,
       ]);
@@ -65,5 +63,5 @@ try {
     console.log("    npx expo run:android          (or: eas build --profile development)\n");
   }
 } finally {
-  await conn.end();
+  await closePool();
 }

@@ -1,5 +1,5 @@
 import { query } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 import { fmtDate, fmtNumber } from "@/lib/admin";
 
 export const runtime = "nodejs";
@@ -22,10 +22,10 @@ export default async function AdminLeaderboard({
 
   const dateFilter =
     scope === "weekly"
-      ? "d.run_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)"
+      ? "d.run_date >= CURRENT_DATE - INTERVAL '7 days'"
       : scope === "alltime"
         ? "1 = 1"
-        : "d.run_date = CURDATE()";
+        : "d.run_date = CURRENT_DATE";
 
   const leaders = await query<
     RowDataPacket & {
@@ -45,7 +45,7 @@ export default async function AdminLeaderboard({
             MAX(d.total_score)            AS best_day
        FROM daily_runs d
        JOIN users u ON u.id = d.user_id
-      WHERE d.completed = 1 AND ${dateFilter}
+      WHERE d.completed IS TRUE AND ${dateFilter}
       GROUP BY d.user_id, u.player_id, u.name, u.city, u.active
       ORDER BY score DESC
       LIMIT 50`
@@ -56,7 +56,7 @@ export default async function AdminLeaderboard({
             COUNT(*) runs,
             COALESCE(AVG(d.total_score), 0) avg
        FROM daily_runs d
-      WHERE d.completed = 1 AND ${dateFilter}`
+      WHERE d.completed IS TRUE AND ${dateFilter}`
   );
 
   const stats = totals[0];

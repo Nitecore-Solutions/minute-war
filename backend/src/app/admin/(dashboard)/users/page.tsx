@@ -1,5 +1,5 @@
 import { query } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 import { fmtDate, fmtNumber } from "@/lib/admin";
 
 export const runtime = "nodejs";
@@ -59,10 +59,10 @@ export default async function AdminUsers({
     params.push(`%${q}%`, `%${q}%`, Number(q) || -1);
   }
 
-  if (filter === "active") where.push("u.active = 1");
-  else if (filter === "banned") where.push("u.active = 0");
-  else if (filter === "premium") where.push("u.is_premium = 1");
-  else if (filter === "frozen") where.push("w.frozen = 1");
+  if (filter === "active") where.push("u.active IS TRUE");
+  else if (filter === "banned") where.push("u.active IS FALSE");
+  else if (filter === "premium") where.push("u.is_premium IS TRUE");
+  else if (filter === "frozen") where.push("w.frozen IS TRUE");
 
   const whereSql = where.join(" AND ");
 
@@ -70,9 +70,9 @@ export default async function AdminUsers({
     `SELECT u.id, u.player_id, u.name, u.email, u.role, u.city, u.active,
             u.is_premium, u.premium_until, u.referral_code,
             COALESCE(w.balance, 0)  AS balance,
-            COALESCE(w.frozen, 0)   AS frozen,
+            COALESCE(w.frozen, false) AS frozen,
             COALESCE(s.current_streak, 0) AS streak,
-            (SELECT COUNT(*) FROM daily_runs d WHERE d.user_id = u.id AND d.completed = 1) AS runs,
+            (SELECT COUNT(*) FROM daily_runs d WHERE d.user_id = u.id AND d.completed IS TRUE) AS runs,
             (SELECT COALESCE(MAX(d.total_score), 0) FROM daily_runs d WHERE d.user_id = u.id) AS best_score,
             u.created_at, u.last_login_at,
             (SELECT r.name FROM users r WHERE r.id = u.referred_by) AS referred_by_name
@@ -87,9 +87,9 @@ export default async function AdminUsers({
 
   const totals = await query<RowDataPacket & { total: number; active: number; banned: number; premium: number }>(
     `SELECT COUNT(*) total,
-            COALESCE(SUM(u.active = 1), 0)   active,
-            COALESCE(SUM(u.active = 0), 0)   banned,
-            COALESCE(SUM(u.is_premium = 1), 0) premium
+            COUNT(*) FILTER (WHERE u.active IS TRUE)   AS active,
+            COUNT(*) FILTER (WHERE u.active IS FALSE)  AS banned,
+            COUNT(*) FILTER (WHERE u.is_premium IS TRUE) AS premium
        FROM users u WHERE u.role = 'player'`
   );
 

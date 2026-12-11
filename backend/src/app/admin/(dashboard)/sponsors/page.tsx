@@ -1,5 +1,5 @@
 import { query } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 import { fmtDate, fmtNumber } from "@/lib/admin";
 
 export const runtime = "nodejs";
@@ -33,7 +33,7 @@ export default async function AdminSponsors({
   >(
     `SELECT s.*,
             g.name AS game_name, g.emoji AS game_emoji,
-            (s.active = 1 AND s.starts_at <= NOW() AND (s.ends_at IS NULL OR s.ends_at >= NOW())) AS live
+            (s.active IS TRUE AND s.starts_at <= NOW() AND (s.ends_at IS NULL OR s.ends_at >= NOW())) AS live
        FROM sponsors s
        LEFT JOIN mini_games g ON g.id = s.game_id
       ORDER BY s.active DESC, s.starts_at DESC`
@@ -51,7 +51,7 @@ export default async function AdminSponsors({
   >("SELECT * FROM ad_config ORDER BY id");
 
   const games = await query<RowDataPacket & { id: number; name: string; emoji: string }>(
-    "SELECT id, name, emoji FROM mini_games WHERE active = 1 ORDER BY sort_order"
+    "SELECT id, name, emoji FROM mini_games WHERE active IS TRUE ORDER BY sort_order"
   );
 
   return (

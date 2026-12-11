@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { execute } from "@/lib/db";
 import { requireAdminPage, adminId } from "@/lib/admin";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 
 export const runtime = "nodejs";
 
@@ -59,7 +59,7 @@ export async function POST(req: Request) {
     if (data.intent === "toggle") {
       await execute(
         "UPDATE mini_games SET active = ? WHERE id = ?",
-        [Number(data.active), data.id]
+        [data.active === "1", data.id]
       );
       revalidatePath("/admin/games");
 
@@ -73,7 +73,7 @@ export async function POST(req: Request) {
 
     if (data.intent === "premium") {
       await execute("UPDATE mini_games SET is_premium = ? WHERE id = ?", [
-        Number(data.isPremium),
+        data.isPremium === "1",
         data.id,
       ]);
       revalidatePath("/admin/games");

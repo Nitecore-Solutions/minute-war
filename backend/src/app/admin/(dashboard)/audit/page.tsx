@@ -1,5 +1,5 @@
 import { query } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 import { fmtDate } from "@/lib/admin";
 
 export const runtime = "nodejs";
@@ -45,7 +45,7 @@ export default async function AdminAudit({
 
   const totals = await query<RowDataPacket & { total: number; today: number }>(
     `SELECT COUNT(*) total,
-            COALESCE(SUM(created_at >= CURDATE()), 0) today
+            COUNT(*) FILTER (WHERE created_at >= CURRENT_DATE) AS today
        FROM admin_audit_log`
   );
 

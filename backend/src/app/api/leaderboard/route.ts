@@ -2,7 +2,7 @@ import { handler, ok, bearer } from "@/lib/http";
 import { verifyToken } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { todayIso } from "@/lib/seed";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -64,7 +64,7 @@ export async function GET(req: Request) {
               COUNT(*)          AS runs
          FROM daily_runs d
          JOIN users u ON u.id = d.user_id
-        WHERE d.completed = 1 AND u.active = 1 AND ${dateFilter}
+        WHERE d.completed IS TRUE AND u.active IS TRUE AND ${dateFilter}
         GROUP BY d.user_id, u.player_id, u.name, u.city
         ORDER BY score DESC, d.user_id ASC
         LIMIT ?`,
@@ -79,7 +79,7 @@ export async function GET(req: Request) {
       const mine = await query<RowDataPacket & { score: number }>(
         `SELECT COALESCE(SUM(total_score), 0) AS score
            FROM daily_runs
-          WHERE user_id = ? AND completed = 1 AND ${dateFilter}`,
+          WHERE user_id = ? AND completed IS TRUE AND ${dateFilter}`,
         dateParam ? [session.userId, dateParam] : [session.userId]
       );
 
@@ -92,7 +92,7 @@ export async function GET(req: Request) {
           `SELECT COUNT(DISTINCT user_id) AS ahead FROM (
              SELECT user_id, SUM(total_score) AS s
                FROM daily_runs
-              WHERE completed = 1 AND ${dateFilter}
+              WHERE completed IS TRUE AND ${dateFilter}
               GROUP BY user_id
            ) t WHERE s > ?`,
           dateParam ? [dateParam, myScore] : [myScore]

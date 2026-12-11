@@ -1,5 +1,5 @@
 import { query } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 import { fmtDate, fmtNumber } from "@/lib/admin";
 
 export const runtime = "nodejs";
@@ -24,10 +24,10 @@ export default async function AdminWallet({
     RowDataPacket & { circulating: number; lifetime: number; issued_today: number; accounts: number; richest: number }
   >(
     `SELECT
-       (SELECT COALESCE(SUM(balance), 0) FROM wallets WHERE frozen = 0) AS circulating,
+       (SELECT COALESCE(SUM(balance), 0) FROM wallets WHERE frozen IS FALSE) AS circulating,
        (SELECT COALESCE(SUM(lifetime_earned), 0) FROM wallets)             AS lifetime,
        (SELECT COALESCE(SUM(delta), 0) FROM wallet_ledger
-         WHERE delta > 0 AND created_at >= CURDATE())                       AS issued_today,
+         WHERE delta > 0 AND created_at >= CURRENT_DATE)                    AS issued_today,
        (SELECT COUNT(*) FROM wallets WHERE balance > 0)                    AS accounts,
        (SELECT COALESCE(MAX(balance), 0) FROM wallets)                      AS richest`
   );

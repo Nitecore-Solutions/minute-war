@@ -1,6 +1,6 @@
 import "server-only";
 import { query, execute } from "./db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "./db";
 
 /**
  * Runtime settings.
@@ -94,10 +94,10 @@ export async function setSetting(
   updatedBy?: number | null
 ): Promise<void> {
   await execute(
-    `INSERT INTO settings (\`key\`, \`value\`, \`updated_by\`)
+    `INSERT INTO settings ("key", "value", updated_by)
      VALUES (?, ?, ?)
-     ON DUPLICATE KEY UPDATE \`value\` = VALUES(\`value\`),
-                             updated_by = VALUES(updated_by)`,
+     ON CONFLICT ("key") DO UPDATE
+       SET "value" = EXCLUDED."value", updated_by = EXCLUDED.updated_by`,
     [key, JSON.stringify(value), updatedBy ?? null]
   );
   cache = null;

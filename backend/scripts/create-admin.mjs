@@ -11,8 +11,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import mysql from "mysql2/promise";
-import { connectionOptions } from "./lib/db-connection.mjs";
+import { all, one, run, closePool } from "./lib/pg.mjs";
 import bcrypt from "bcryptjs";
 
 const backendRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -53,11 +52,9 @@ if (role !== "admin" && role !== "player") {
 }
 
 async function main() {
-  const conn = await mysql.createConnection(connectionOptions(process.env.DATABASE_URL));
-
   try {
-    const [existing] = await conn.query(
-      "SELECT id, name, role, active FROM users WHERE email = ? LIMIT 1",
+    const existing = await all(
+      "SELECT id, name, role, active FROM users WHERE email = $1 LIMIT 1",
       [email]
     );
     const current = existing[0];
@@ -79,14 +76,14 @@ async function main() {
         return;
       }
 
-      await conn.query(
+      await run(
         `UPDATE users
-            SET password_hash = ?, role = ?, active = 1, must_change_password = 0
-          WHERE id = ?`,
+            SET password_hash = $1, role = $2, active = 1, must_change_password = 0
+          WHERE id = $3`,
         [await bcrypt.hash(password, 10), role, current.id]
       );
       if (name) {
-        await conn.query("UPDATE users SET name = ? WHERE id = ?", [name, current.id]);
+        await run("UPDATE users SET name = $1 WHERE id = $2", [name, current.id]);
       }
 
       console.log("\nAdmin updated\n");
@@ -100,14 +97,13 @@ async function main() {
 
     // --- create --------------------------------------------------------
     // player_id is allocated in application code (no DB trigger, so the app
-    // user never needs SUPER). Mirror that here.
+    // user never needs elevated privileges). Mirror that here.
     let playerId;
     for (let attempt = 0; attempt < 20; attempt += 1) {
       const candidate = 100_000 + Math.floor(Math.random() * 900_000);
-      const [taken] = await conn.query(
-        "SELECT id FROM users WHERE player_id = ? LIMIT 1",
-        [candidate]
-      );
+      const taken = await all("SELECT id FROM users WHERE player_id = $1 LIMIT 1", [
+        candidate,
+      ]);
       if (taken.length === 0) {
         playerId = candidate;
         break;
@@ -119,11 +115,12 @@ async function main() {
       return;
     }
 
-    const [result] = await conn.query(
+    const user = await one(
       `INSERT INTO users
          (player_id, email, name, password_hash, role, referral_code,
           active, must_change_password)
-       VALUES (?, ?, ?, ?, ?, ?, 1, 0)`,
+       VALUES ($1, $2, $3, $4, $5, $6, 1, 0)
+       RETURNING id`,
       [
         playerId,
         email,
@@ -133,15 +130,16 @@ async function main() {
         `ADM${randomUUID().slice(0, 6).toUpperCase()}`,
       ]
     );
+    const userId = user.id;
 
-    const userId = result.insertId;
-
-    const [wallet] = await conn.query("INSERT INTO wallets (user_id) VALUES (?)", [userId]);
-    const walletId = wallet.insertId;
+    const wallet = await one("INSERT INTO wallets (user_id) VALUES ($1) RETURNING id", [
+      userId,
+    ]);
+    const walletId = wallet.id;
 
     // Give the admin a starting balance through the ledger, not a raw UPDATE.
-    await conn.query(
-      "CALL sp_credit_wallet(?, ?, ?, ?, ?, ?, ?, ?, @balance)",
+    await run(
+      `SELECT * FROM credit_wallet($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
         walletId,
         userId,
@@ -162,7 +160,7 @@ async function main() {
     console.log(`  Password : ${password}`);
     console.log("\n  10000 coins credited. Sign in at /admin/login\n");
   } finally {
-    await conn.end();
+    await closePool();
   }
 }
 

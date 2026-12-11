@@ -32,10 +32,10 @@ export function notFound(message = "Not found") {
 }
 
 /**
- * Maps MySQL errors onto useful HTTP statuses so the app shows something
+ * Maps database errors onto useful HTTP statuses so the app shows something
  * meaningful instead of a generic 500.
  *
- * The stored procedures raise these exact strings, so they are matched here
+ * The stored functions raise these exact strings, so they are matched here
  * rather than parsed out at every call site.
  */
 export function mapDbError(err: unknown): NextResponse {
@@ -92,17 +92,33 @@ export function mapDbError(err: unknown): NextResponse {
     return fail("This game needs Premium", 402, "premium_required");
   }
 
-  // --- mysql structural errors, which mean a bug on our side ---
-  if (e?.code === "ER_DUP_ENTRY") {
+  // --- structural errors, which mean a bug on our side ---
+  // PostgreSQL codes first; the MySQL codes are kept for older deployments.
+  if (e?.code === "23505" || e?.code === "ER_DUP_ENTRY") {
     return fail("That already exists", 409, "duplicate");
   }
-  if (e?.code === "ER_NO_REFERENCED_ROW" || e?.code === "ER_NO_REFERENCED_ROW_2") {
+  if (e?.code === "23503" || e?.code === "ER_NO_REFERENCED_ROW" || e?.code === "ER_NO_REFERENCED_ROW_2") {
     return fail("Referenced record does not exist", 400, "bad_reference");
   }
   if (e?.code === "ER_ROW_IS_REFERENCED_2") {
     return fail("That record is still in use", 409, "still_referenced");
   }
-  if (e?.code === "ECONNREFUSED" || e?.code === "PROTOCOL_CONNECTION_LOST") {
+  if (e?.code === "22P02" || e?.code === "22001") {
+    return fail("Check your details", 400, "validation");
+  }
+  if (e?.code === "42P01") {
+    console.error("[db] schema is missing a table:", message);
+    return fail("The database is not set up yet", 503, "db_schema");
+  }
+  if (
+    e?.code === "08000" ||
+    e?.code === "08003" ||
+    e?.code === "08006" ||
+    e?.code === "57P01" ||
+    e?.code === "ECONNREFUSED" ||
+    e?.code === "ENOTFOUND" ||
+    e?.code === "PROTOCOL_CONNECTION_LOST"
+  ) {
     console.error("[db] connection failed:", message);
     return fail("The database is unreachable", 503, "db_unavailable");
   }

@@ -1,106 +1,185 @@
 import "server-only";
-import mysql, {
-  type Pool,
-  type PoolConnection,
-  type RowDataPacket,
-  type ResultSetHeader,
-} from "mysql2/promise";
+import pg, { type Pool, type PoolClient, types } from "pg";
 
 /**
- * Values mysql2 will bind. Deliberately narrower than `unknown`: `unknown[]`
- * forces every caller to cast, and the only things we ever bind are these.
- */
-export type SqlValue = string | number | boolean | Date | Buffer | null;
-/** Mutable, because mysql2's binding types are. */
-export type SqlParams = SqlValue[];
-
-/**
- * Single shared connection pool for the whole process.
+ * PostgreSQL connection layer (Supabase).
  *
- * Next.js dev mode re-imports modules on every hot reload, so the pool is
- * cached on globalThis. Without this you leak connections until MySQL hits
- * max_connections and starts refusing new ones.
+ * The rest of the codebase still speaks MySQL-style SQL (`?` placeholders and
+ * backtick-quoted identifiers). toPostgres() translates those on the way out
+ * so route files stay readable and the same query text works in both dialects.
  */
+
+// mysql2 returned numbers for BIGINT/DECIMAL; match that so JS comparisons and
+// JSON responses do not suddenly receive strings.
+types.setTypeParser(20, (value) => Number(value)); // int8 / bigint
+types.setTypeParser(1700, (value) => Number(value)); // numeric / decimal
+
+export type SqlValue = string | number | boolean | Date | Buffer | null;
+export type SqlParams = SqlValue[];
+/** Kept so existing `RowDataPacket & {...}` type annotations keep compiling. */
+export type RowDataPacket = Record<string, unknown>;
+
+export interface ResultSetHeader {
+  insertId: number;
+  affectedRows: number;
+}
+
+export interface TxClient {
+  query<T = Record<string, unknown>>(sql: string, params?: SqlParams): Promise<T[]>;
+  execute(sql: string, params?: SqlParams): Promise<ResultSetHeader>;
+}
 
 const globalForDb = globalThis as unknown as { __minuteWarPool?: Pool };
 
 /**
- * Managed MySQL providers (Aiven included) put `ssl-mode=REQUIRED` in the
- * service URI. mysql2 does not understand that query parameter, so it must be
- * turned into an explicit `ssl` option or the connection is sent in clear text
- * and rejected. The CA is optional: set DB_SSL_CA or DB_SSL_CA_BASE64 when the
- * provider uses a private CA that Node does not already trust.
+ * Translates `?` placeholders to `$1, $2, ...` and backticks to double quotes.
+ * Quoted strings, comments and dollar-quoted bodies are skipped so literals
+ * containing `?` are left alone.
  */
-function sslOptions(url: string) {
-  let required = process.env.DB_SSL === "true";
+export function toPostgres(text: string): string {
+  let out = "";
+  let index = 0;
+  let placeholder = 0;
 
-  try {
-    const parsed = new URL(url);
-    for (const key of [...parsed.searchParams.keys()]) {
-      if (key.toLowerCase() !== "ssl-mode") continue;
-      const mode = parsed.searchParams.get(key)?.toUpperCase();
-      if (mode === "REQUIRED" || mode === "VERIFY_CA" || mode === "VERIFY_IDENTITY") {
-        required = true;
+  let quote: "'" | '"' | null = null;
+  let lineComment = false;
+  let blockComment = false;
+  let dollarTag = "";
+
+  while (index < text.length) {
+    const char = text[index];
+    const next = text[index + 1];
+
+    if (lineComment) {
+      out += char;
+      if (char === "\n") lineComment = false;
+      index += 1;
+      continue;
+    }
+    if (blockComment) {
+      if (char === "*" && next === "/") {
+        out += "*/";
+        index += 2;
+        blockComment = false;
+      } else {
+        out += char;
+        index += 1;
+      }
+      continue;
+    }
+    if (dollarTag) {
+      if (text.startsWith(dollarTag, index)) {
+        out += dollarTag;
+        index += dollarTag.length;
+        dollarTag = "";
+      } else {
+        out += char;
+        index += 1;
+      }
+      continue;
+    }
+    if (quote === "'") {
+      if (char === "'" && next === "'") {
+        out += "''";
+        index += 2;
+        continue;
+      }
+      if (char === "\\" && next) {
+        out += char + next;
+        index += 2;
+        continue;
+      }
+      if (char === "'") quote = null;
+      out += char;
+      index += 1;
+      continue;
+    }
+    if (quote === '"') {
+      if (char === '"' && next === '"') {
+        out += '""';
+        index += 2;
+        continue;
+      }
+      if (char === '"') quote = null;
+      out += char;
+      index += 1;
+      continue;
+    }
+
+    if (char === "'") {
+      quote = "'";
+      out += char;
+      index += 1;
+      continue;
+    }
+
+    if (char === "-" && next === "-") {
+      lineComment = true;
+      out += "--";
+      index += 2;
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      blockComment = true;
+      out += "/*";
+      index += 2;
+      continue;
+    }
+    if (char === "$") {
+      const tag = /^\$[A-Za-z0-9_]*\$/.exec(text.slice(index));
+      if (tag) {
+        dollarTag = tag[0];
+        out += tag[0];
+        index += tag[0].length;
+        continue;
       }
     }
-  } catch {
-    // Let mysql2 produce its normal error for a malformed URL.
-  }
-
-  if (!required) return undefined;
-
-  const base64 = process.env.DB_SSL_CA_BASE64?.trim();
-  const ca =
-    process.env.DB_SSL_CA?.replace(/\\n/g, "\n") ??
-    (base64 ? Buffer.from(base64, "base64").toString("utf8") : undefined);
-
-  return {
-    // Encryption without verification is still vulnerable to a MITM. Keep
-    // verification on unless an operator explicitly opts out for a test box.
-    rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== "false",
-    ...(ca ? { ca } : {}),
-  };
-}
-
-/** Removes mysql2-unknown URI parameters before passing the URI through. */
-function cleanDatabaseUrl(url: string): string {
-  try {
-    const parsed = new URL(url);
-    for (const key of [...parsed.searchParams.keys()]) {
-      if (key.toLowerCase() === "ssl-mode") parsed.searchParams.delete(key);
+    if (char === "`") {
+      quote = '"';
+      out += '"';
+      index += 1;
+      continue;
     }
-    return parsed.toString();
-  } catch {
-    return url;
+    if (char === "?") {
+      placeholder += 1;
+      out += `$${placeholder}`;
+      index += 1;
+      continue;
+    }
+
+    out += char;
+    index += 1;
   }
+
+  return out;
 }
 
 function createPool(): Pool {
   const url = process.env.DATABASE_URL;
-
   if (!url) {
-    throw new Error(
-      "DATABASE_URL is not set. Copy backend/.env.example to backend/.env."
-    );
+    throw new Error("DATABASE_URL is not set. Set the Supabase connection string in Render.");
   }
 
-  const ssl = sslOptions(url);
+  const ca = process.env.DB_SSL_CA?.replace(/\\n/g, "\n");
+  const base64 = process.env.DB_SSL_CA_BASE64?.trim();
+  const ssl =
+    process.env.DB_SSL === "false"
+      ? undefined
+      : {
+          rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== "false",
+          ...(ca || base64
+            ? {
+                ca: ca ?? Buffer.from(base64!, "base64").toString("utf8"),
+              }
+            : {}),
+        };
 
-  return mysql.createPool({
-    uri: cleanDatabaseUrl(url),
+  return new pg.Pool({
+    connectionString: url,
     ...(ssl ? { ssl } : {}),
-    waitForConnections: true,
-    // Short queue rather than a long backlog: when the DB is slow we would
-    // rather return an error than pile up requests that will time out anyway.
-    connectionLimit: Number(process.env.DB_POOL_SIZE ?? 10),
-    queueLimit: 0,
-    enableKeepAlive: true,
-    keepAliveInitialDelay: 10_000,
-    // Numbers come back as strings by default, which silently turns every
-    // score into "8230" comparisons. Everything here is numeric.
-    decimalNumbers: true,
-    timezone: "Z",
-    dateStrings: false,
+    max: Number(process.env.DB_POOL_SIZE ?? 10),
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
   });
 }
 
@@ -110,17 +189,49 @@ if (process.env.NODE_ENV !== "production") {
   globalForDb.__minuteWarPool = pool;
 }
 
-/** Runs a query and returns typed rows. */
-export async function query<T extends RowDataPacket = RowDataPacket>(
+async function rawQuery<T>(
+  executor: Pool | PoolClient,
   sql: string,
   params: SqlParams = []
 ): Promise<T[]> {
-  const [rows] = await pool.execute<T[]>(sql, params);
-  return rows;
+  const result = await executor.query(toPostgres(sql), params);
+  return result.rows as T[];
+}
+
+async function rawExecute(
+  executor: Pool | PoolClient,
+  sql: string,
+  params: SqlParams = []
+): Promise<ResultSetHeader> {
+  let text = toPostgres(sql);
+  if (/^\s*(INSERT|WITH\b[\s\S]*?\bINSERT)\b/i.test(text) && !/\bRETURNING\b/i.test(text)) {
+    text = text.replace(/;?\s*$/, " RETURNING id");
+  }
+  const result = await executor.query(text, params);
+  const first = result.rows[0] as { id?: number | string } | undefined;
+  return {
+    insertId: first?.id == null ? 0 : Number(first.id),
+    affectedRows: result.rowCount ?? 0,
+  };
+}
+
+function clientExecutor(client: PoolClient): TxClient {
+  return {
+    query: <T>(sql: string, params: SqlParams = []) => rawQuery<T>(client, sql, params),
+    execute: (sql: string, params: SqlParams = []) => rawExecute(client, sql, params),
+  };
+}
+
+/** Runs a query and returns typed rows. */
+export async function query<T = Record<string, unknown>>(
+  sql: string,
+  params: SqlParams = []
+): Promise<T[]> {
+  return rawQuery<T>(pool, sql, params);
 }
 
 /** Runs a query and returns the first row, or null. */
-export async function queryOne<T extends RowDataPacket = RowDataPacket>(
+export async function queryOne<T = Record<string, unknown>>(
   sql: string,
   params: SqlParams = []
 ): Promise<T | null> {
@@ -128,94 +239,60 @@ export async function queryOne<T extends RowDataPacket = RowDataPacket>(
   return rows[0] ?? null;
 }
 
-/**
- * Runs an INSERT/UPDATE/DELETE and returns the header.
- * Use `query` for reads: this throws if the statement returns rows.
- */
+/** Runs a write and returns an insertId/affectedRows pair like mysql2 did. */
 export async function execute(
   sql: string,
   params: SqlParams = []
 ): Promise<ResultSetHeader> {
-  const [result] = await pool.execute<ResultSetHeader>(sql, params);
-  return result;
+  return rawExecute(pool, sql, params);
 }
 
 /**
  * Runs `fn` inside a transaction, committing on success and rolling back on
- * any throw. The connection is always released.
- *
- * Use this whenever two writes must both happen or neither does — for example
- * writing a score and updating the wallet.
+ * any throw. The client is always released.
  */
-export async function transaction<T>(
-  fn: (conn: PoolConnection) => Promise<T>
-): Promise<T> {
-  const conn = await pool.getConnection();
+export async function transaction<T>(fn: (conn: TxClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
   try {
-    await conn.beginTransaction();
-    const result = await fn(conn);
-    await conn.commit();
+    await client.query("BEGIN");
+    const result = await fn(clientExecutor(client));
+    await client.query("COMMIT");
     return result;
   } catch (err) {
     try {
-      await conn.rollback();
+      await client.query("ROLLBACK");
     } catch {
       /* the connection is already broken; the pool will discard it */
     }
     throw err;
   } finally {
-    conn.release();
+    client.release();
   }
 }
 
 /**
- * Calls a stored procedure that has OUT parameters.
- *
- * Accepts either the pool or an open connection, so callers can run a
- * procedure standalone or inside an existing transaction without branching.
- *
- * The OUT values come back as an extra result set whose populated column is
- * the named output variable, so they are picked out by column name.
+ * Bridges the old MySQL `CALL sp_x(?, @out)` convention to PostgreSQL
+ * functions. The Postgres functions are named without the `sp_` prefix and
+ * return a single row whose columns are named after the old OUT parameters.
  */
 export async function callProcedure<T = Record<string, unknown>>(
-  executor: Pool | PoolConnection,
+  executor: Pool | PoolClient | TxClient,
   procedure: string,
   args: SqlParams,
   outVars: string[] = []
 ): Promise<T> {
-  // query(), not execute(): CALL is a compound statement and mysql2's
-  // prepared-statement path rejects it.
-  //
-  // OUT parameters are passed as user-variable NAMES (@p_balance), not as
-  // bound placeholders. They must still be listed or the server rejects the
-  // call with "expected 9, got 8"; the names are interpolated as identifiers,
-  // never as values, so this is not an injection point.
-  const placeholders = [...args.map(() => "?"), ...outVars.map((name) => `@${name}`)];
-  const [result] = await executor.query(
-    `CALL ${procedure}(${placeholders.join(", ")})`,
-    args as unknown[]
-  );
+  const functionName = procedure.replace(/^sp_/, "");
+  const placeholders = args.map((_, i) => `$${i + 1}`).join(", ");
+  const columns = outVars.length ? outVars.join(", ") : "*";
+  const sql = `SELECT ${columns} FROM ${functionName}(${placeholders})`;
 
-  if (outVars.length === 0) return {} as T;
-
-  // A procedure whose body contains no SELECT makes mysql2 return a flat
-  // OkPacket and the OUT values are silently lost. Selecting the user
-  // variables straight after the CALL is the reliable way to read them back,
-  // and it works whether or not the body happens to end in a SELECT.
-  const names = outVars.map((n) => `@${n}`).join(", ");
-  const [rows] = await executor.query(`SELECT ${names}`, []);
-
-  const row = (rows as RowDataPacket[])[0] ?? {};
-  const out: Record<string, unknown> = {};
-
-  for (const name of outVars) {
-    // MySQL labels these columns with the leading `@` included.
-    if (name in row) out[name] = row[name];
-    else if (`@${name}` in row) out[name] = (row as Record<string, unknown>)[`@${name}`];
+  let rows: unknown[];
+  if ("execute" in executor) {
+    rows = await (executor as TxClient).query(sql, args);
+  } else {
+    rows = await rawQuery(executor as Pool | PoolClient, sql, args);
   }
-
-  void result;
-  return out as T;
+  return (rows[0] ?? {}) as T;
 }
 
 /** Health probe used by /api/health and the start scripts. */
@@ -223,7 +300,9 @@ export async function ping(): Promise<boolean> {
   try {
     await query("SELECT 1");
     return true;
-  } catch {
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("[db] health probe failed:", message);
     return false;
   }
 }

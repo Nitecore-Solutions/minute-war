@@ -4,7 +4,7 @@ import { query, execute } from "@/lib/db";
 import { getGameByCode, seededShuffle } from "@/lib/games";
 import { getIntSetting } from "@/lib/settings";
 import { seededSeed } from "@/lib/seed";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -120,7 +120,7 @@ export async function GET(req: Request) {
     const rows = await query<QuestionRow>(
       `SELECT id, game_id, prompt, options, correct_index, media, points, usage_count
          FROM questions
-        WHERE game_id = ? AND active = 1
+        WHERE game_id = ? AND active IS TRUE
         ORDER BY usage_count ASC, id ASC`,
       [game.id]
     );

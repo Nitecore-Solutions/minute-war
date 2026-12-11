@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { verifyToken, type VerifiedSession } from "@/lib/auth";
 import { execute, query, type SqlParams } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "./db";
 
 /**
  * Shared helpers for the admin pages.
@@ -44,7 +44,7 @@ export interface ActionResult {
 /**
  * Runs a privileged write.
  *
- * `revalidate` forces the page to re-read from MySQL, which matters because
+ * `revalidate` forces the page to re-read from PostgreSQL, which matters because
  * every figure on the dashboard is live: without it Next serves the cached
  * render and the change appears not to have taken.
  */
@@ -85,7 +85,7 @@ export function fmtNumber(value: number | string): string {
   return n.toLocaleString("en-IN");
 }
 
-/** Turns a MySQL row count into the total for a paginated table. */
+/** Turns a database row count into the total for a paginated table. */
 export async function countRows(sql: string, params: SqlParams = []): Promise<number> {
   const rows = await query<RowDataPacket & { n: number }>(sql, params);
   return Number(rows[0]?.n ?? 0);

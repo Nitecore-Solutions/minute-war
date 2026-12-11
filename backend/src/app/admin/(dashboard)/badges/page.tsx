@@ -1,5 +1,5 @@
 import { query } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 import { fmtNumber } from "@/lib/admin";
 
 export const runtime = "nodejs";
@@ -37,7 +37,7 @@ export default async function AdminBadges({
     `SELECT b.*,
             (SELECT COUNT(*) FROM user_badges ub WHERE ub.badge_id = b.id) AS holders
        FROM badges b
-      ORDER BY FIELD(b.tier, 'gold', 'silver', 'bronze'), b.id`
+      ORDER BY array_position(ARRAY['gold','silver','bronze'], b.tier), b.id`
   );
 
   // How many players meet each criterion today. Evaluated in JS rather than
@@ -57,16 +57,16 @@ export default async function AdminBadges({
     }
   >(
     `SELECT
-       (SELECT COUNT(*) FROM users WHERE role='player' AND active=1) AS total_players,
+       (SELECT COUNT(*) FROM users WHERE role='player' AND active IS TRUE) AS total_players,
        (SELECT COALESCE(MAX(score), 0) FROM run_scores WHERE user_id IN (SELECT id FROM users WHERE role='player')) AS best_game,
        (SELECT COALESCE(SUM(total_score), 0) FROM daily_runs WHERE user_id IN (SELECT id FROM users WHERE role='player')) AS score_total,
        (SELECT COUNT(*) FROM users u JOIN streaks s ON s.user_id = u.id
-         WHERE u.role='player' AND u.active=1 AND s.current_streak >= 3) AS runs_completed,
+         WHERE u.role='player' AND u.active IS TRUE AND s.current_streak >= 3) AS runs_completed,
        (SELECT COALESCE(MAX(current_streak), 0) FROM streaks) AS streak,
-       (SELECT COUNT(*) FROM challenge_results WHERE won = 1) AS wins,
+       (SELECT COUNT(*) FROM challenge_results WHERE won IS TRUE) AS wins,
        (SELECT COUNT(*) FROM users WHERE referred_by IS NOT NULL) AS referrals,
        (SELECT COALESCE(SUM(correct_count), 0) FROM battle_participants) AS correct,
-       (SELECT COALESCE(MIN(india_rank), 999999) FROM daily_runs WHERE completed = 1) AS india_rank`
+       (SELECT COALESCE(MIN(india_rank), 999999) FROM daily_runs WHERE completed IS TRUE) AS india_rank`
   );
 
   const values: Record<string, number> = {

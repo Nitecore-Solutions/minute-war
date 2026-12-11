@@ -1,11 +1,10 @@
 import "server-only";
-import { pool, query, callProcedure, transaction } from "./db";
-import type { PoolConnection } from "mysql2/promise";
+import { pool, query, callProcedure, transaction, type TxClient } from "./db";
 
 /**
  * The only sanctioned way to move coins.
  *
- * Everything routes through sp_credit_wallet / sp_debit_wallet so the ledger
+ * Everything routes through credit_wallet / debit_wallet so the ledger
  * stays complete and the idempotency key is always applied. Never UPDATE
  * wallets.balance directly.
  */
@@ -80,7 +79,7 @@ export async function debit(input: CreditInput): Promise<number> {
 
 /** Same as credit/debit but inside an existing transaction. */
 export async function creditOn(
-  conn: PoolConnection,
+  conn: TxClient,
   input: CreditInput
 ): Promise<number> {
   const out = await callProcedure<{ p_balance: number }>(

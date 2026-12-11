@@ -3,7 +3,7 @@ import { SignJWT, jwtVerify } from "jose";
 import { randomUUID } from "node:crypto";
 import { query, execute } from "./db";
 import { unauthorized, forbidden } from "./http";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "./db";
 
 /**
  * Session model
@@ -211,7 +211,7 @@ export class HttpError extends Error {
 /** Loads the full user for a verified session. */
 export async function loadUser(userId: number): Promise<SessionUser | null> {
   const row = await query<UserRow>(
-    `SELECT ${USER_COLUMNS} FROM users WHERE id = ? AND active = 1`,
+    `SELECT ${USER_COLUMNS} FROM users WHERE id = ? AND active IS TRUE`,
     [userId]
   );
   return row[0] ? toSessionUser(row[0]) : null;

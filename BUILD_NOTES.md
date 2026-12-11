@@ -1,6 +1,13 @@
 # MINUTE WAR — build notes
 
-## Stack (deliberately mirrors `coin-game`, with Postgres → MySQL)
+> **Database is now Supabase PostgreSQL.** The provider-specific notes below
+> about MySQL/Aiven (DELIMITER, `sp_*` procedures, `ssl-mode=REQUIRED`, collation)
+> are historical: the current schema, functions and seed files live in
+> `backend/db/supabase/`, and the backend uses the `pg` driver. The design
+> decisions in them still explain *why* the wallet/id logic looks the way it
+> does; only the dialect changed.
+
+## Stack (deliberately mirrors `coin-game`, with PostgreSQL/Supabase)
 
 | Layer | Choice |
 |---|---|

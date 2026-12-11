@@ -5,7 +5,7 @@ import { createSession, toSessionUser, revokeSession, verifyToken } from "@/lib/
 import { query, execute, transaction } from "@/lib/db";
 import { getWallet, credit } from "@/lib/wallet";
 import { getIntSetting } from "@/lib/settings";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

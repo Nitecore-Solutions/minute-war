@@ -13,12 +13,12 @@
  * -------------------------------
  * It decides battle START (who is in the room, when the clock begins) and
  * END (who won). It does NOT decide correctness: a submitted answer is
- * graded against the answer key fetched from MySQL, so a client cannot talk
+ * graded against the answer key fetched from PostgreSQL, so a client cannot talk
  * its way to a higher score. Tap/reaction games are inherently
  * client-reported and are noted as such.
  */
 import { WebSocketServer, WebSocket } from "ws";
-import { createPool } from "mysql2/promise";
+import pg from "pg";
 import { jwtVerify } from "jose";
 import { readFileSync, existsSync } from "node:fs";
 import { randomUUID, randomBytes } from "node:crypto";
@@ -45,12 +45,14 @@ if (!DATABASE_URL || !JWT_SECRET) {
   process.exit(1);
 }
 
-const pool = createPool({
-  uri: DATABASE_URL,
-  waitForConnections: true,
-  connectionLimit: 5,
-  decimalNumbers: true,
-  timezone: "Z",
+pg.types.setTypeParser(20, Number); // bigint -> number, as mysql2 did
+pg.types.setTypeParser(1700, Number); // numeric -> number
+
+const pool = new pg.Pool({
+  connectionString: DATABASE_URL,
+  ssl: process.env.DB_SSL === "false" ? undefined : true,
+  max: 5,
+  idleTimeoutMillis: 30_000,
 });
 
 const secret = new TextEncoder().encode(JWT_SECRET);
@@ -127,8 +129,8 @@ wss.on("connection", async (socket, req) => {
 
   // Confirm the account is still active on connect. A token that was
   // revoked after issue must not be able to start a battle.
-  const [rows] = await pool.query(
-    "SELECT name, active FROM users WHERE id = ? LIMIT 1",
+  const { rows } = await pool.query(
+    "SELECT name, active FROM users WHERE id = $1 LIMIT 1",
     [claims.userId]
   );
   const user = rows[0];
@@ -299,13 +301,13 @@ async function joinBattle(socket, client, msg) {
 
 /** Loads active questions, used for every battle. */
 async function loadQuestions(limit) {
-  const [rows] = await pool.query(
+  const { rows } = await pool.query(
     `SELECT q.id, q.prompt, q.options, q.points, q.difficulty
        FROM questions q
        JOIN mini_games g ON g.id = q.game_id
-      WHERE q.active = 1 AND g.active = 1 AND q.media IS NULL
+      WHERE q.active IS TRUE AND g.active IS TRUE AND q.media IS NULL
       ORDER BY q.usage_count ASC, q.id ASC
-      LIMIT ?`,
+      LIMIT $1`,
     [Math.max(limit * 3, 20)]
   );
 
@@ -327,8 +329,8 @@ async function pushQuestion(code, index) {
     return finishBattle(code);
   }
 
-  const [rows] = await pool.query(
-    "SELECT id, prompt, options, points, difficulty FROM questions WHERE id = ? AND media IS NULL LIMIT 1",
+  const { rows } = await pool.query(
+    "SELECT id, prompt, options, points, difficulty FROM questions WHERE id = $1 AND media IS NULL LIMIT 1",
     [questionId]
   );
   const question = rows[0];
@@ -339,7 +341,7 @@ async function pushQuestion(code, index) {
   // Recorded for the replay log and for anti-cheat review.
   await pool.query(
     `INSERT INTO battle_events (room_id, event_type, payload)
-     SELECT id, 'question', ? FROM battle_rooms WHERE code = ?`,
+     SELECT id, 'question', $1 FROM battle_rooms WHERE code = $2`,
     [JSON.stringify({ index, questionId }), code]
   ).catch(() => {});
 
@@ -401,8 +403,8 @@ async function answerQuestion(socket, client, msg) {
   if (room.answered?.has(key)) return;
   (room.answered ??= new Set()).add(key);
 
-  const [rows] = await pool.query(
-    "SELECT correct_index, points FROM questions WHERE id = ? LIMIT 1",
+  const { rows } = await pool.query(
+    "SELECT correct_index, points FROM questions WHERE id = $1 LIMIT 1",
     [questionId]
   );
   const question = rows[0];
@@ -423,7 +425,7 @@ async function answerQuestion(socket, client, msg) {
 
   await pool.query(
     `INSERT INTO battle_events (room_id, user_id, event_type, payload)
-     SELECT id, ?, 'answer', ? FROM battle_rooms WHERE code = ?`,
+     SELECT id, $1, 'answer', $2 FROM battle_rooms WHERE code = $3`,
     [
       client.userId,
       JSON.stringify({ questionId, chosen, correct, gained, elapsed }),
@@ -463,24 +465,23 @@ async function finishBattle(code) {
   const winnerId =
     hostScore > guestScore ? room.hostId : guestScore > hostScore ? room.guestId : room.guestId;
 
-  const [rows] = await pool.query(
+  await pool.query(
     `UPDATE battle_rooms
-        SET status = 'finished', host_score = ?, guest_score = ?, winner_id = ?,
+        SET status = 'finished', host_score = $1, guest_score = $2, winner_id = $3,
             started_at = COALESCE(started_at, NOW()), finished_at = NOW()
-      WHERE code = ?`,
+      WHERE code = $4`,
     [hostScore, guestScore, winnerId, code]
   );
 
-  // sp_finish_battle pays the winner and is idempotent per room.
+  // finish_battle pays the winner and is idempotent per room.
   await pool
-    .query("CALL sp_finish_battle((SELECT id FROM battle_rooms WHERE code = ? LIMIT 1), ?, ?, ?, ?)", [
-      code,
-      hostScore,
-      guestScore,
-      winnerId,
-      `battle:${code}`,
-    ])
-    .catch((err) => console.error("[ws] sp_finish_battle:", err?.message));
+    .query(
+      `SELECT * FROM finish_battle(
+         (SELECT id FROM battle_rooms WHERE code = $1 LIMIT 1), $2, $3, $4, $5
+       )`,
+      [code, hostScore, guestScore, winnerId, `battle:${code}`]
+    )
+    .catch((err) => console.error("[ws] finish_battle:", err?.message));
 
   // A failure here must never stop the result being delivered: the players
     // are staring at a finished battle and need to be told who won.
@@ -505,16 +506,16 @@ async function finishBattle(code) {
   setTimeout(() => rooms.delete(code), 60_000);
 }
 
-/** Records a new or updated room in MySQL so the admin can see live battles. */
+/** Records a new or updated room in PostgreSQL so the admin can see live battles. */
 async function persistRoom(room, status) {
   await pool
     .query(
       `INSERT INTO battle_rooms (code, mode, status, host_id, guest_id, question_ids, duration_seconds)
-       VALUES (?, 'challenge', ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE status = VALUES(status),
-                               host_id = VALUES(host_id),
-                               guest_id = VALUES(guest_id),
-                               question_ids = VALUES(question_ids)`,
+       VALUES ($1, 'challenge', $2, $3, $4, $5, $6)
+       ON CONFLICT (code) DO UPDATE SET status = EXCLUDED.status,
+                                        host_id = EXCLUDED.host_id,
+                                        guest_id = EXCLUDED.guest_id,
+                                        question_ids = EXCLUDED.question_ids`,
       [
         room.code,
         status,
@@ -527,21 +528,23 @@ async function persistRoom(room, status) {
     .catch((err) => console.error("[ws] persistRoom:", err?.message));
 
   if (room.hostId) {
-    const [player] = await pool.query("SELECT player_id FROM users WHERE id = ?", [room.hostId]);
+    const { rows: player } = await pool.query("SELECT player_id FROM users WHERE id = $1", [room.hostId]);
     await pool
       .query(
-        `INSERT IGNORE INTO battle_participants (room_id, user_id, player_id)
-         SELECT id, ?, ? FROM battle_rooms WHERE code = ?`,
+        `INSERT INTO battle_participants (room_id, user_id, player_id)
+         SELECT id, $1, $2 FROM battle_rooms WHERE code = $3
+         ON CONFLICT DO NOTHING`,
         [room.hostId, player[0]?.player_id ?? 0, room.code]
       )
       .catch(() => {});
   }
   if (room.guestId) {
-    const [player] = await pool.query("SELECT player_id FROM users WHERE id = ?", [room.guestId]);
+    const { rows: player } = await pool.query("SELECT player_id FROM users WHERE id = $1", [room.guestId]);
     await pool
       .query(
-        `INSERT IGNORE INTO battle_participants (room_id, user_id, player_id)
-         SELECT id, ?, ? FROM battle_rooms WHERE code = ?`,
+        `INSERT INTO battle_participants (room_id, user_id, player_id)
+         SELECT id, $1, $2 FROM battle_rooms WHERE code = $3
+         ON CONFLICT DO NOTHING`,
         [room.guestId, player[0]?.player_id ?? 0, room.code]
       )
       .catch(() => {});
@@ -552,11 +555,11 @@ async function namesFor(room) {
   const ids = [room.hostId, room.guestId].filter(Boolean);
   if (ids.length === 0) return [];
 
-  // Expanded placeholders rather than IN (?): mysql2 rejects an array bound
-  // to a single placeholder, and the resulting throw would happen BEFORE
-  // battle:end is sent, leaving both players stuck on a finished battle.
-  const placeholders = ids.map(() => "?").join(", ");
-  const [rows] = await pool.query(
+  // Expanded placeholders rather than binding an array to one placeholder:
+  // the resulting throw would happen BEFORE battle:end is sent, leaving both
+  // players stuck on a finished battle.
+  const placeholders = ids.map((_, i) => `$${i + 1}`).join(", ");
+  const { rows } = await pool.query(
     `SELECT id, name, player_id FROM users WHERE id IN (${placeholders})`,
     ids
   );
@@ -604,11 +607,11 @@ function broadcastPresence() {
 
 /** Pushes today's top 10 to one socket. */
 async function pushLeaderboard(socket, client) {
-  const [rows] = await pool.query(
+  const { rows } = await pool.query(
     `SELECT u.name, u.player_id, d.total_score AS score
        FROM daily_runs d
        JOIN users u ON u.id = d.user_id
-      WHERE d.run_date = CURDATE() AND d.completed = 1 AND u.active = 1
+      WHERE d.run_date = CURRENT_DATE AND d.completed IS TRUE AND u.active IS TRUE
       ORDER BY d.total_score DESC
       LIMIT 10`
   );

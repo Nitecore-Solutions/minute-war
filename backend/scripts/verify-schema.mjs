@@ -1,17 +1,16 @@
 /**
- * Verifies the schema is complete and the wallet/daily-run procedures behave.
+ * Verifies the schema is complete and the wallet/daily-run functions behave.
  *
  *   node scripts/verify-schema.mjs
  *
  * Creates a throwaway user, exercises credit / debit / submit_run /
- * resolve_challenge against the real procedures, then cleans up. If this
- * passes, the money path is sound.
+ * resolve_challenge against the real PostgreSQL functions, then cleans up. If
+ * this passes, the money path is sound.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import mysql from "mysql2/promise";
-import { connectionOptions } from "./lib/db-connection.mjs";
+import { all, one, run, closePool } from "./lib/pg.mjs";
 import bcrypt from "bcryptjs";
 
 const backendRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -25,8 +24,6 @@ for (const file of [".env.local", ".env"]) {
     /* optional */
   }
 }
-
-const conn = await mysql.createConnection(connectionOptions(process.env.DATABASE_URL));
 
 let pass = 0;
 let fail = 0;
@@ -49,194 +46,207 @@ const EXPECTED_TABLES = [
   "ad_config", "settings", "admin_audit_log", "user_sessions",
 ];
 
-const EXPECTED_PROCS = [
-  "sp_credit_wallet", "sp_debit_wallet", "sp_submit_daily_run",
-  "sp_calculate_percentile", "sp_resolve_challenge", "sp_finish_battle",
-  "sp_close_account",
+const EXPECTED_FUNCS = [
+  "credit_wallet", "debit_wallet", "submit_daily_run",
+  "calculate_percentile", "resolve_challenge", "finish_battle",
+  "close_account",
 ];
 
-console.log("\n== structure ==");
+async function main() {
+  console.log("\n== structure ==");
 
-const [tables] = await conn.query("SHOW TABLES");
-const tableNames = new Set(tables.map((t) => Object.values(t)[0]));
-for (const name of EXPECTED_TABLES) {
-  check(`table ${name}`, tableNames.has(name));
-}
+  const tables = await all(
+    `SELECT table_name FROM information_schema.tables
+      WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`
+  );
+  const tableNames = new Set(tables.map((t) => t.table_name));
+  for (const name of EXPECTED_TABLES) {
+    check(`table ${name}`, tableNames.has(name));
+  }
 
-// information_schema.ROUTINES is the reliable cross-version source;
-// SHOW PROCEDURE STATUS column names differ between MySQL versions.
-const [procs] = await conn.query(
-  "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE()"
-);
-const procNames = new Set(procs.map((p) => p.ROUTINE_NAME));
-for (const name of EXPECTED_PROCS) {
-  check(`procedure ${name}`, procNames.has(name));
-}
+  const procs = await all(
+    `SELECT routine_name FROM information_schema.routines
+      WHERE routine_schema = 'public' AND routine_type = 'FUNCTION'`
+  );
+  const funcNames = new Set(procs.map((p) => p.routine_name));
+  for (const name of EXPECTED_FUNCS) {
+    check(`function ${name}`, funcNames.has(name));
+  }
 
-const [games] = await conn.query("SELECT code, duration_seconds FROM mini_games ORDER BY sort_order");
-check(`6 mini games seeded`, games.length === 6, `found ${games.length}`);
-const [questions] = await conn.query("SELECT COUNT(*) AS n FROM questions");
-check("question bank seeded", Number(questions[0].n) >= 40, `${questions[0].n} rows`);
-const [celebQuestions] = await conn.query(
-  `SELECT COUNT(*) AS n FROM questions q
-     JOIN mini_games g ON g.id = q.game_id
-    WHERE g.code = 'celeb-closeup' AND q.media IS NOT NULL`
-);
-check(
-  "celeb-closeup image questions seeded",
-  Number(celebQuestions[0].n) >= 20,
-  `${celebQuestions[0].n} rows`
-);
-const [badges] = await conn.query("SELECT COUNT(*) AS n FROM badges");
-check("badges seeded", Number(badges[0].n) >= 10, `${badges[0].n} rows`);
+  const games = await all("SELECT code, duration_seconds FROM mini_games ORDER BY sort_order");
+  check(`6 mini games seeded`, games.length === 6, `found ${games.length}`);
+  const questions = await one("SELECT COUNT(*) AS n FROM questions");
+  check("question bank seeded", Number(questions.n) >= 40, `${questions.n} rows`);
+  const celebQuestions = await one(
+    `SELECT COUNT(*) AS n FROM questions q
+       JOIN mini_games g ON g.id = q.game_id
+      WHERE g.code = 'celeb-closeup' AND q.media IS NOT NULL`
+  );
+  check(
+    "celeb-closeup image questions seeded",
+    Number(celebQuestions.n) >= 20,
+    `${celebQuestions.n} rows`
+  );
+  const badges = await one("SELECT COUNT(*) AS n FROM badges");
+  check("badges seeded", Number(badges.n) >= 10, `${badges.n} rows`);
 
-console.log("\n== wallet procedure behaviour ==");
+  console.log("\n== wallet function behaviour ==");
 
-const email = `verify_${Date.now()}@minutewar.test`;
-const [user] = await conn.query(
-  `INSERT INTO users (player_id, email, name, password_hash, referral_code)
-   VALUES (100000, ?, 'Verify Bot', ?, ?)
-   ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)`,
-  [email, await bcrypt.hash("x", 10), `V${Date.now().toString(36).toUpperCase()}`]
-);
-const userId = user.insertId;
+  const email = `verify_${Date.now()}@minutewar.test`;
+  const user = await one(
+    `INSERT INTO users (player_id, email, name, password_hash, referral_code)
+     VALUES (100000, $1, 'Verify Bot', $2, $3)
+     ON CONFLICT DO UPDATE SET id = users.id
+     RETURNING id`,
+    [email, await bcrypt.hash("x", 10), `V${Date.now().toString(36).toUpperCase()}`]
+  );
+  const userId = user.id;
 
-const [wallet] = await conn.query(`INSERT INTO wallets (user_id) VALUES (?)`, [userId]);
-const walletId = wallet.insertId;
+  const wallet = await one(`INSERT INTO wallets (user_id) VALUES ($1) RETURNING id`, [userId]);
+  const walletId = wallet.id;
 
-const callCredit = (amount, idem) =>
-  conn.query("CALL sp_credit_wallet(?,?,?,?,?,?,?,?,@b)", [
-    walletId, userId, amount, "admin_credit", "test", null, null, idem,
+  const callCredit = (amount, idem) =>
+    run("SELECT * FROM credit_wallet($1,$2,$3,$4,$5,$6,$7,$8)", [
+      walletId, userId, amount, "admin_credit", "test", null, null, idem,
+    ]);
+
+  await callCredit(1000, "verify:1");
+  const w1 = await one("SELECT balance FROM wallets WHERE id = $1", [walletId]);
+  check("credit adds coins", Number(w1.balance) === 1000, `balance=${w1.balance}`);
+
+  // Same idempotency key must not pay twice.
+  await callCredit(1000, "verify:1");
+  const w2 = await one("SELECT balance FROM wallets WHERE id = $1", [walletId]);
+  check("credit is idempotent", Number(w2.balance) === 1000, `balance=${w2.balance}`);
+
+  await run("SELECT * FROM debit_wallet($1,$2,$3,$4,$5,$6,$7,$8)", [
+    walletId, userId, 400, "game_score", "test", null, null, "verify:debit:1",
   ]);
+  const w3 = await one("SELECT balance FROM wallets WHERE id = $1", [walletId]);
+  check("debit subtracts coins", Number(w3.balance) === 600, `balance=${w3.balance}`);
 
-await callCredit(1000, "verify:1");
-const [w1] = await conn.query("SELECT balance FROM wallets WHERE id = ?", [walletId]);
-check("credit adds coins", Number(w1[0].balance) === 1000, `balance=${w1[0].balance}`);
+  // Overdraft must be refused, not go negative.
+  let refused = false;
+  try {
+    await run("SELECT * FROM debit_wallet($1,$2,$3,$4,$5,$6,$7,$8)", [
+      walletId, userId, 99999, "game_score", "test", null, null, "verify:overdraft",
+    ]);
+  } catch (err) {
+    refused = err.message.includes("insufficient_balance");
+  }
+  check("debit refuses overdraft", refused);
+  const w4 = await one("SELECT balance FROM wallets WHERE id = $1", [walletId]);
+  check("balance stayed non-negative", Number(w4.balance) === 600, `balance=${w4.balance}`);
 
-// Same idempotency key must not pay twice.
-await callCredit(1000, "verify:1");
-const [w2] = await conn.query("SELECT balance FROM wallets WHERE id = ?", [walletId]);
-check("credit is idempotent", Number(w2[0].balance) === 1000, `balance=${w2[0].balance}`);
+  const ledger = await one(
+    "SELECT COUNT(*) AS n FROM wallet_ledger WHERE wallet_id = $1", [walletId]
+  );
+  check("ledger recorded every movement", Number(ledger.n) === 2, `${ledger.n} rows`);
 
-await conn.query("CALL sp_debit_wallet(?,?,?,?,?,?,?,?,@b)", [
-  walletId, userId, 400, "game_score", "test", null, null, "verify:debit:1",
-]);
-const [w3] = await conn.query("SELECT balance FROM wallets WHERE id = ?", [walletId]);
-check("debit subtracts coins", Number(w3[0].balance) === 600, `balance=${w3[0].balance}`);
+  console.log("\n== daily run + streak ==");
 
-// Overdraft must be refused, not go negative.
-let refused = false;
-try {
-  await conn.query("CALL sp_debit_wallet(?,?,?,?,?,?,?,?,@b)", [
-    walletId, userId, 99999, "game_score", "test", null, null, "verify:overdraft",
+  await run("SELECT * FROM submit_daily_run($1,$2,$3,$4,$5,$6,$7)", [
+    userId, "2026-01-01", 5000, 3, 2500, 50, "verify:run:1",
   ]);
-} catch (err) {
-  refused = err.message.includes("insufficient_balance");
+  const r1 = await one(
+    `SELECT total_score, current_streak FROM daily_runs d
+       JOIN streaks s ON s.user_id = d.user_id WHERE d.user_id = $1`, [userId]
+  );
+  check("run score stored", Number(r1.total_score) === 5000, `score=${r1.total_score}`);
+  check("streak starts at 1", Number(r1.current_streak) === 1, `streak=${r1.current_streak}`);
+
+  // Consecutive day must extend the streak.
+  await run("SELECT * FROM submit_daily_run($1,$2,$3,$4,$5,$6,$7)", [
+    userId, "2026-01-02", 6000, 3, 3000, 50, "verify:run:2",
+  ]);
+  const s2 = await one("SELECT current_streak FROM streaks WHERE user_id = $1", [userId]);
+  check("streak extends on consecutive day", Number(s2.current_streak) === 2, `streak=${s2.current_streak}`);
+
+  // A worse score must not replace a better one.
+  await run("SELECT * FROM submit_daily_run($1,$2,$3,$4,$5,$6,$7)", [
+    userId, "2026-01-02", 1000, 3, 500, 0, "verify:run:3",
+  ]);
+  const r3 = await one(
+    "SELECT total_score FROM daily_runs WHERE user_id = $1 AND run_date = '2026-01-02'", [userId]
+  );
+  check("a lower score never replaces the best", Number(r3.total_score) === 6000, `score=${r3.total_score}`);
+
+  await run("SELECT * FROM calculate_percentile($1,$2)", [userId, "2026-01-02"]);
+  const pct = await one(
+    "SELECT percentile, india_rank FROM daily_runs WHERE user_id = $1 AND run_date = '2026-01-02'", [userId]
+  );
+  check("percentile calculated", pct.percentile !== null, `pct=${pct.percentile}`);
+
+  console.log("\n== challenge resolution ==");
+
+  const chal = await one(
+    `INSERT INTO challenges (code, challenger_id, challenger_name, challenger_score, expires_at)
+     VALUES ($1, $2, 'Verify Bot', 5000, NOW() + INTERVAL '7 days')
+     RETURNING id`,
+    [`V${Date.now().toString(36).toUpperCase()}`, userId]
+  );
+  const challengeId = chal.id;
+
+  await run("SELECT * FROM resolve_challenge($1,$2,$3,$4,$5)", [
+    challengeId, userId, 7000, null, "verify:chal:1",
+  ]);
+  const c1 = await one("SELECT status, challenee_score FROM challenges WHERE id = $1", [challengeId]);
+  check("higher score wins the challenge", c1.status === "won", `status=${c1.status}`);
+
+  // Replaying the same attempt must not pay a second bonus.
+  const before = await one("SELECT balance FROM wallets WHERE id = $1", [walletId]);
+  await run("SELECT * FROM resolve_challenge($1,$2,$3,$4,$5)", [
+    challengeId, userId, 7000, null, "verify:chal:1",
+  ]);
+  const after = await one("SELECT balance FROM wallets WHERE id = $1", [walletId]);
+  check(
+    "challenge win bonus is idempotent",
+    Number(before.balance) === Number(after.balance),
+    `${before.balance} -> ${after.balance}`
+  );
+
+  console.log("\n== account closure (keeps the coin ledger) ==");
+
+  // A plain DELETE must be refused: the ledger is the audit trail.
+  let deleteRefused = false;
+  try {
+    await run("DELETE FROM users WHERE id = $1", [userId]);
+  } catch (err) {
+    // 23503 = foreign_key_violation (MySQL used ER_ROW_IS_REFERENCED_2).
+    deleteRefused = err.code === "23503";
+  }
+  check("hard delete is refused while ledger rows exist", deleteRefused);
+
+  await run("SELECT * FROM close_account($1, $2)", [userId, "schema verification"]);
+  const closed = await one(
+    "SELECT name, email, active FROM users WHERE id = $1", [userId]
+  );
+  check("PII scrubbed on close", closed.name === "Deleted User" && !closed.email.includes("@test"));
+  check("account deactivated", Number(closed.active) === 0);
+
+  const ledgerKept = await one(
+    "SELECT COUNT(*) AS n FROM wallet_ledger WHERE user_id = $1", [userId]
+  );
+  check("coin ledger survives account closure", Number(ledgerKept.n) > 0, `${ledgerKept.n} rows`);
+
+  const walletZero = await one(
+    "SELECT balance, frozen FROM wallets WHERE user_id = $1", [userId]
+  );
+  check("wallet zeroed and frozen", Number(walletZero.balance) === 0 && Number(walletZero.frozen) === 1);
+
+  console.log("\n== cleanup ==");
+  // The ledger is RESTRICT, so tear down in dependency order by hand.
+  await run("DELETE FROM wallet_ledger WHERE user_id = $1", [userId]);
+  await run("DELETE FROM users WHERE id = $1", [userId]);
+  const gone = await one("SELECT COUNT(*) AS n FROM users WHERE id = $1", [userId]);
+  check("test user fully removed", Number(gone.n) === 0);
+
+  console.log(`\n${fail === 0 ? "ALL CHECKS PASSED" : `${fail} CHECK(S) FAILED`}  (${pass} passed)\n`);
 }
-check("debit refuses overdraft", refused);
-const [w4] = await conn.query("SELECT balance FROM wallets WHERE id = ?", [walletId]);
-check("balance stayed non-negative", Number(w4[0].balance) === 600, `balance=${w4[0].balance}`);
 
-const [ledger] = await conn.query(
-  "SELECT COUNT(*) AS n FROM wallet_ledger WHERE wallet_id = ?", [walletId]
-);
-check("ledger recorded every movement", Number(ledger[0].n) === 2, `${ledger[0].n} rows`);
-
-console.log("\n== daily run + streak ==");
-
-await conn.query("CALL sp_submit_daily_run(?,?,?,?,?,?,?,@id,@nb)", [
-  userId, "2026-01-01", 5000, 3, 2500, 50, "verify:run:1",
-]);
-const [r1] = await conn.query(
-  "SELECT total_score, current_streak FROM daily_runs d JOIN streaks s ON s.user_id = d.user_id WHERE d.user_id = ?", [userId]
-);
-check("run score stored", Number(r1[0].total_score) === 5000, `score=${r1[0].total_score}`);
-check("streak starts at 1", Number(r1[0].current_streak) === 1, `streak=${r1[0].current_streak}`);
-
-// Consecutive day must extend the streak.
-await conn.query("CALL sp_submit_daily_run(?,?,?,?,?,?,?,@id,@nb)", [
-  userId, "2026-01-02", 6000, 3, 3000, 50, "verify:run:2",
-]);
-const [s2] = await conn.query("SELECT current_streak FROM streaks WHERE user_id = ?", [userId]);
-check("streak extends on consecutive day", Number(s2[0].current_streak) === 2, `streak=${s2[0].current_streak}`);
-
-// A worse score must not replace a better one.
-await conn.query("CALL sp_submit_daily_run(?,?,?,?,?,?,?,@id,@nb)", [
-  userId, "2026-01-02", 1000, 3, 500, 0, "verify:run:3",
-]);
-const [r3] = await conn.query(
-  "SELECT total_score FROM daily_runs WHERE user_id = ? AND run_date = '2026-01-02'", [userId]
-);
-check("a lower score never replaces the best", Number(r3[0].total_score) === 6000, `score=${r3[0].total_score}`);
-
-await conn.query("CALL sp_calculate_percentile(?,?,@p,@r)", [userId, "2026-01-02"]);
-const [pct] = await conn.query(
-  "SELECT percentile, india_rank FROM daily_runs WHERE user_id = ? AND run_date = '2026-01-02'", [userId]
-);
-check("percentile calculated", pct[0].percentile !== null, `pct=${pct[0].percentile}`);
-
-console.log("\n== challenge resolution ==");
-
-const [chal] = await conn.query(
-  `INSERT INTO challenges (code, challenger_id, challenger_name, challenger_score, expires_at)
-   VALUES (?, ?, 'Verify Bot', 5000, DATE_ADD(NOW(), INTERVAL 7 DAY))`,
-  [`V${Date.now().toString(36).toUpperCase()}`, userId]
-);
-const challengeId = chal.insertId;
-
-await conn.query("CALL sp_resolve_challenge(?,?,?,?,?,@st,@w,@op,@os)", [
-  challengeId, userId, 7000, null, "verify:chal:1",
-]);
-const [c1] = await conn.query("SELECT status, challenee_score FROM challenges WHERE id = ?", [challengeId]);
-check("higher score wins the challenge", c1[0].status === "won", `status=${c1[0].status}`);
-
-// Replaying the same attempt must not pay a second bonus.
-const [before] = await conn.query("SELECT balance FROM wallets WHERE id = ?", [walletId]);
-await conn.query("CALL sp_resolve_challenge(?,?,?,?,?,@st,@w,@op,@os)", [
-  challengeId, userId, 7000, null, "verify:chal:1",
-]);
-const [after] = await conn.query("SELECT balance FROM wallets WHERE id = ?", [walletId]);
-check(
-  "challenge win bonus is idempotent",
-  Number(before[0].balance) === Number(after[0].balance),
-  `${before[0].balance} -> ${after[0].balance}`
-);
-
-console.log("\n== account closure (keeps the coin ledger) ==");
-
-// A plain DELETE must be refused: the ledger is the audit trail.
-let deleteRefused = false;
 try {
-  await conn.query("DELETE FROM users WHERE id = ?", [userId]);
-} catch (err) {
-  deleteRefused = err.code === "ER_ROW_IS_REFERENCED_2";
+  await main();
+} finally {
+  await closePool();
 }
-check("hard delete is refused while ledger rows exist", deleteRefused);
-
-await conn.query("CALL sp_close_account(?, ?)", [userId, "schema verification"]);
-const [closed] = await conn.query(
-  "SELECT name, email, active FROM users WHERE id = ?", [userId]
-);
-check("PII scrubbed on close", closed[0].name === "Deleted User" && !closed[0].email.includes("@test"));
-check("account deactivated", Number(closed[0].active) === 0);
-
-const [ledgerKept] = await conn.query(
-  "SELECT COUNT(*) AS n FROM wallet_ledger WHERE user_id = ?", [userId]
-);
-check("coin ledger survives account closure", Number(ledgerKept[0].n) > 0, `${ledgerKept[0].n} rows`);
-
-const [walletZero] = await conn.query(
-  "SELECT balance, frozen FROM wallets WHERE user_id = ?", [userId]
-);
-check("wallet zeroed and frozen", Number(walletZero[0].balance) === 0 && Number(walletZero[0].frozen) === 1);
-
-console.log("\n== cleanup ==");
-// The ledger is RESTRICT, so tear down in dependency order by hand.
-await conn.query("DELETE FROM wallet_ledger WHERE user_id = ?", [userId]);
-await conn.query("DELETE FROM users WHERE id = ?", [userId]);
-const [gone] = await conn.query("SELECT COUNT(*) AS n FROM users WHERE id = ?", [userId]);
-check("test user fully removed", Number(gone[0].n) === 0);
-
-console.log(`\n${fail === 0 ? "ALL CHECKS PASSED" : `${fail} CHECK(S) FAILED`}  (${pass} passed)\n`);
-await conn.end();
 process.exit(fail === 0 ? 0 : 1);

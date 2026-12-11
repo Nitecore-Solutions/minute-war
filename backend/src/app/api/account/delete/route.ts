@@ -3,7 +3,7 @@ import { z } from "zod";
 import { handler, ok, fail, bearer } from "@/lib/http";
 import { verifyToken } from "@/lib/auth";
 import { callProcedure, pool, query } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

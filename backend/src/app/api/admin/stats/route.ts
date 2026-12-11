@@ -2,7 +2,7 @@ import { handler, ok, forbidden, bearer } from "@/lib/http";
 import { verifyToken } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { todayIso } from "@/lib/seed";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,43 +21,43 @@ export async function GET(req: Request) {
 
     const today = todayIso();
 
-    const [players] = await query<
+    const players = await query<
       RowDataPacket & { total: number; active_today: number; new_today: number; premium: number }
     >(
       `SELECT
          COUNT(*)                                                      AS total,
-         COALESCE(SUM(last_seen_at >= CURDATE()), 0)                  AS active_today,
-         COALESCE(SUM(created_at >= CURDATE()), 0)                    AS new_today,
-         COALESCE(SUM(is_premium = 1), 0)                             AS premium
+         COUNT(*) FILTER (WHERE last_seen_at >= CURRENT_DATE)         AS active_today,
+         COUNT(*) FILTER (WHERE created_at >= CURRENT_DATE)           AS new_today,
+         COUNT(*) FILTER (WHERE is_premium IS TRUE)                   AS premium
        FROM users WHERE role = 'player'`
     );
 
-    const [runs] = await query<RowDataPacket & { runs_today: number; players_today: number; avg_score: number }>(
+    const runs = await query<RowDataPacket & { runs_today: number; players_today: number; avg_score: number }>(
       `SELECT COUNT(*) AS runs_today,
               COUNT(DISTINCT user_id) AS players_today,
               COALESCE(AVG(total_score), 0) AS avg_score
-         FROM daily_runs WHERE run_date = ? AND completed = 1`,
+         FROM daily_runs WHERE run_date = ? AND completed IS TRUE`,
       [today]
     );
 
-    const [walletTotals] = await query<RowDataPacket & { circulating: number; earned_today: number }>(
+    const walletTotals = await query<RowDataPacket & { circulating: number; earned_today: number }>(
       `SELECT
-         (SELECT COALESCE(SUM(balance), 0) FROM wallets WHERE frozen = 0) AS circulating,
+         (SELECT COALESCE(SUM(balance), 0) FROM wallets WHERE frozen IS FALSE) AS circulating,
          (SELECT COALESCE(SUM(delta), 0) FROM wallet_ledger
-           WHERE delta > 0 AND created_at >= CURDATE())                 AS earned_today`
+           WHERE delta > 0 AND created_at >= CURRENT_DATE)                   AS earned_today`
     );
 
-    const [challenges] = await query<RowDataPacket & { total: number; answered: number; pending: number }>(
+    const challenges = await query<RowDataPacket & { total: number; answered: number; pending: number }>(
       `SELECT COUNT(*) AS total,
-              COALESCE(SUM(status IN ('won','lost')), 0) AS answered,
-              COALESCE(SUM(status = 'pending'), 0)      AS pending
+              COUNT(*) FILTER (WHERE status IN ('won','lost')) AS answered,
+              COUNT(*) FILTER (WHERE status = 'pending')      AS pending
          FROM challenges`
     );
 
-    const [battles] = await query<RowDataPacket & { finished: number; live: number }>(
+    const battles = await query<RowDataPacket & { finished: number; live: number }>(
       `SELECT
-         COALESCE(SUM(status = 'finished'), 0) AS finished,
-         COALESCE(SUM(status IN ('waiting','countdown','active')), 0) AS live
+         COUNT(*) FILTER (WHERE status = 'finished') AS finished,
+         COUNT(*) FILTER (WHERE status IN ('waiting','countdown','active')) AS live
          FROM battle_rooms`
     );
 

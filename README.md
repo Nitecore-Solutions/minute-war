@@ -10,8 +10,9 @@ friend-challenge loop that drives sharing.
 ## Quick start
 
 ```bash
-# 1. Database (MySQL 8 must be running)
-node backend/scripts/migrate.mjs
+# 1. Database (Supabase PostgreSQL)
+#    Paste backend/db/supabase/001_schema.sql, 002 and 003 into the SQL Editor.
+#    Point DATABASE_URL at the project, then:
 node backend/scripts/create-admin.mjs --email owner@minutewar.in --password "choose-something"
 
 # 2. Install
@@ -160,7 +161,7 @@ replayed answer for the same question is ignored, so points cannot be farmed.
 ## Commands
 
 ```bash
-npm run db:migrate     # apply migrations
+npm run db:migrate     # prints Supabase SQL Editor instructions (no-op)
 npm run db:reset       # drop + reapply (dev only)
 npm run db:seed -- 30  # 30 demo players, password Demo12345
 npm run admin:create -- --email you@you.com
@@ -243,7 +244,7 @@ npm run ads:off     # disable every placement
 
 ---
 
-## Production wiring (Android → Render → Aiven)
+## Production wiring (Android → Render → Supabase)
 
 One Render service serves the whole backend. There is no separate admin deploy
 and no WebSocket service for the first release.
@@ -260,28 +261,35 @@ https://<service>.onrender.com
    └── /delete-account  public account-deletion form
              │
              ▼
-        Aiven MySQL (TLS)
+        Supabase PostgreSQL (TLS)
 ```
 
 The mobile app only learns **one** URL: `EXPO_PUBLIC_API_URL`, which must end in
 `/api`. `webUrl()` in `mobile/src/services/api.ts` strips that suffix to open
-`/privacy`, `/terms` and `/delete-account` on the same Render host. No second
-website URL or WebSocket URL is baked into the app. Secrets (`DATABASE_URL`,
-`JWT_SECRET`) exist only in Render's environment.
+`/privacy`, `/terms` and `/delete-account` on the same Render host. Secrets
+(`DATABASE_URL`, `JWT_SECRET`) exist only in Render's environment.
 
-### 1. Aiven MySQL
+### 1. Supabase PostgreSQL
 
-Create a free MySQL service and copy its **Service URI**. It will look like:
+The database is PostgreSQL. Apply the three SQL files in `backend/db/supabase/`
+**in order** using the Supabase SQL Editor (SQL Editor → New query → paste → Run):
+
+1. `001_schema.sql` — tables, constraints, indexes, the seven wallet/game
+   functions and the base seed data
+2. `002_seed_questions.sql` — the India quiz bank
+3. `003_celeb_closeup.sql` — the celeb-closeup game and its questions
+
+All three are idempotent, so re-running them is safe. Do **not** use the old
+`backend/db/migrations/*.sql` files — those are MySQL-only.
+
+Then copy the project's **direct connection string** (Settings → Database →
+Connection string → URI, port 5432). It looks like:
 
 ```
-mysql://avnadmin:...@mysql-....aivencloud.com:PORT/defaultdb?ssl-mode=REQUIRED
+postgresql://postgres:PASSWORD@db.<project-ref>.supabase.co:5432/postgres
 ```
 
-The backend detects `ssl-mode=REQUIRED` and turns it into a mysql2 TLS
-connection. Aiven's project CA is self-signed, so Node normally cannot verify it
-out of the box. Download the CA from Aiven Console (or reuse the
-`DB_SSL_CA_BASE64` value from `backend/.env`) and set it in Render, together with
-`DB_SSL=true`. Do not turn off verification just to get past a TLS error.
+Treat this like a password: never commit it, and rotate it if it leaks.
 
 ### 2. Render web service
 
@@ -300,9 +308,8 @@ tab. The important ones:
 
 ```
 NODE_ENV=production
-DATABASE_URL=mysql://...
+DATABASE_URL=postgresql://postgres:PASSWORD@db.<project-ref>.supabase.co:5432/postgres
 DB_SSL=true
-DB_SSL_CA_BASE64=<Aiven CA base64>
 DB_POOL_SIZE=5
 JWT_SECRET=<32+ random characters>
 JWT_TTL_DAYS=30
@@ -310,15 +317,20 @@ APP_ORIGIN=https://<service>.onrender.com
 SHARE_BASE_URL=https://<service>.onrender.com
 ```
 
-Render Free has no shell, so run migrations and create the admin from your
-machine with `DATABASE_URL` pointed at Aiven:
+Supabase presents a publicly trusted certificate, so no custom CA is normally
+needed. If a network proxy re-signs TLS, set `DB_SSL_REJECT_UNAUTHORIZED=false`
+as a last resort.
+
+Render Free has no shell, so create the admin from your machine with
+`DATABASE_URL` pointed at Supabase:
 
 ```bash
 cd backend
-npm run db:migrate
+$env:DATABASE_URL = 'postgresql://postgres:PASSWORD@db.<project-ref>.supabase.co:5432/postgres'
 npm run admin:create -- --email owner@minutewar.in --password "use-a-long-password"
 ```
 
+`npm run db:migrate` is now a no-op that prints the SQL Editor instructions.
 Never run `db:reset` or `db:seed` against production: both destroy or insert
 demo data. After the first deploy check `/api/health`, sign in at `/admin`, and
 open `/privacy`, `/terms` and `/delete-account`.

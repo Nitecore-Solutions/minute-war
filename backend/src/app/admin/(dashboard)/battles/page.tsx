@@ -1,5 +1,5 @@
 import { query } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 import { fmtDate, fmtNumber } from "@/lib/admin";
 
 export const runtime = "nodejs";
@@ -45,9 +45,9 @@ export default async function AdminBattles() {
 
   const stats = await query<RowDataPacket & { total: number; finished: number; live: number; abandoned: number }>(
     `SELECT COUNT(*) total,
-            COALESCE(SUM(status = 'finished'), 0) finished,
-            COALESCE(SUM(status IN ('waiting','countdown','active')), 0) live,
-            COALESCE(SUM(guest_id IS NULL), 0) abandoned
+            COUNT(*) FILTER (WHERE status = 'finished') AS finished,
+            COUNT(*) FILTER (WHERE status IN ('waiting','countdown','active')) AS live,
+            COUNT(*) FILTER (WHERE guest_id IS NULL) AS abandoned
        FROM battle_rooms`
   );
 

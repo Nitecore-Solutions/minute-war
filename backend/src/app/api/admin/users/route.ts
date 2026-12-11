@@ -4,7 +4,7 @@ import { z } from "zod";
 import { execute, query, callProcedure, pool } from "@/lib/db";
 import { requireAdminPage, adminId } from "@/lib/admin";
 import { revokeAllForUser } from "@/lib/auth";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 
 export const runtime = "nodejs";
 
@@ -63,8 +63,8 @@ export async function POST(req: Request) {
     if (data.intent === "premium") {
       const on = data.premium === "1";
       await execute(
-        `UPDATE users SET is_premium = ?, premium_until = ${on ? "DATE_ADD(NOW(), INTERVAL 30 DAY)" : "NULL"} WHERE id = ?`,
-        [on ? 1 : 0, data.id]
+        `UPDATE users SET is_premium = ?, premium_until = ${on ? "NOW() + (30 * INTERVAL '1 day')" : "NULL"} WHERE id = ?`,
+        [on, data.id]
       );
       revalidatePath("/admin/users");
       return back(on ? "Premium granted for 30 days" : "Premium removed");

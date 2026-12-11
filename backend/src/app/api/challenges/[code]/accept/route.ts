@@ -11,7 +11,7 @@ import {
 import { verifyToken } from "@/lib/auth";
 import { query, callProcedure, pool } from "@/lib/db";
 import { getWallet } from "@/lib/wallet";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

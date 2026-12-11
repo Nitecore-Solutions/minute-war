@@ -1,5 +1,5 @@
 import { query } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 import { fmtDate, fmtNumber } from "@/lib/admin";
 
 export const runtime = "nodejs";
@@ -39,10 +39,11 @@ export default async function AdminChallenges() {
 
   const stats = await query<RowDataPacket & { total: number; answered: number; pending: number; expired: number; win_rate: number }>(
     `SELECT COUNT(*) total,
-            COALESCE(SUM(status IN ('won','lost')), 0) answered,
-            COALESCE(SUM(status = 'pending'), 0)      pending,
-            COALESCE(SUM(expires_at < NOW() AND status = 'pending'), 0) expired,
-            COALESCE(ROUND(100 * SUM(status = 'won') / NULLIF(SUM(status IN ('won','lost')), 0)), 0) win_rate
+            COUNT(*) FILTER (WHERE status IN ('won','lost')) AS answered,
+            COUNT(*) FILTER (WHERE status = 'pending')      AS pending,
+            COUNT(*) FILTER (WHERE expires_at < NOW() AND status = 'pending') AS expired,
+            COALESCE(ROUND(100 * COUNT(*) FILTER (WHERE status = 'won')
+              / NULLIF(COUNT(*) FILTER (WHERE status IN ('won','lost')), 0)), 0) AS win_rate
        FROM challenges`
   );
 

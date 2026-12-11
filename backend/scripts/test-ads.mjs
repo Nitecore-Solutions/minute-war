@@ -12,8 +12,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import mysql from "mysql2/promise";
-import { connectionOptions } from "./lib/db-connection.mjs";
+import { all, run, closePool } from "./lib/pg.mjs";
 
 const backendRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 for (const file of [".env.local", ".env"]) {
@@ -127,12 +126,8 @@ check(
 
 console.log("\n== kill switch ==");
 
-const conn = await mysql.createConnection(connectionOptions(process.env.DATABASE_URL));
-
 // Capture and restore whatever the current state is.
-const [before] = await conn.query(
-  "SELECT `value` FROM settings WHERE `key` = 'ads_enabled'"
-);
+const before = await all("SELECT value FROM settings WHERE key = 'ads_enabled'");
 const original = before?.[0]?.value ?? true;
 
 async function setAdsEnabled(value) {
@@ -140,8 +135,9 @@ async function setAdsEnabled(value) {
   // process's settings cache, which is exactly the condition the test is
   // checking: the ads endpoint must not be reading through that cache, or the
   // kill switch would lag by up to five seconds.
-  await conn.query(
-    "INSERT INTO settings (`key`, `value`) VALUES ('ads_enabled', ?) ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)",
+  await run(
+    `INSERT INTO settings (key, value) VALUES ('ads_enabled', $1)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
     [JSON.stringify(value)]
   );
 }
@@ -162,13 +158,13 @@ try {
 
   // A placement with no unit id must never report active, or it renders an
   // empty grey box in the layout.
-  const [saved] = await conn.query(
+  const saved = await all(
     "SELECT unit_id, enabled FROM ad_config WHERE placement = 'home_banner'"
   );
   const savedUnit = saved?.[0]?.unit_id;
   const savedEnabled = saved?.[0]?.enabled;
 
-  await conn.query("UPDATE ad_config SET unit_id = NULL, enabled = 1 WHERE placement = 'home_banner'");
+  await run("UPDATE ad_config SET unit_id = NULL, enabled = 1 WHERE placement = 'home_banner'");
   const noUnit = await (await fetch(`${BASE}/api/ads/config`)).json();
   const bannerRow = noUnit?.data?.placements?.find((p) => p.id === "home_banner");
   check(
@@ -177,14 +173,14 @@ try {
     `enabled=1 but unit_id is NULL`
   );
 
-  await conn.query("UPDATE ad_config SET unit_id = ?, enabled = ? WHERE placement = 'home_banner'", [
+  await run("UPDATE ad_config SET unit_id = $1, enabled = $2 WHERE placement = 'home_banner'", [
     savedUnit,
     savedEnabled,
   ]);
   check("test fixture restored", true);
 } finally {
   await setAdsEnabled(original);
-  await conn.end();
+  await closePool();
 }
 
 console.log(`\n${fail === 0 ? "ALL AD CHECKS PASSED" : `${fail} CHECK(S) FAILED`}  (${pass} passed)\n`);

@@ -1,5 +1,5 @@
 import { query } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 import { fmtNumber } from "@/lib/admin";
 
 export const runtime = "nodejs";
@@ -90,7 +90,7 @@ export default async function AdminQuestions({
   );
 
   const totals = await query<RowDataPacket & { total: number; active: number }>(
-    "SELECT COUNT(*) total, COALESCE(SUM(active = 1), 0) active FROM questions"
+    "SELECT COUNT(*) total, COUNT(*) FILTER (WHERE active IS TRUE) AS active FROM questions"
   );
 
   const editing = editId

@@ -1,6 +1,6 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "./db";
 import { execute, query } from "./db";
 
 /**
@@ -89,7 +89,7 @@ export function generateChallengeCode(): string {
  */
 export async function resolveReferral(code: string, selfUserId?: number): Promise<number | null> {
   const rows = await query<RowDataPacket & { id: number }>(
-    "SELECT id FROM users WHERE referral_code = ? AND active = 1 LIMIT 1",
+    "SELECT id FROM users WHERE referral_code = ? AND active IS TRUE LIMIT 1",
     [code.trim().toUpperCase()]
   );
   const found = rows[0];

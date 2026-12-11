@@ -1,6 +1,6 @@
 import "server-only";
 import { query } from "./db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "./db";
 
 /**
  * The mini-game catalogue.
@@ -48,8 +48,8 @@ interface GameRow extends RowDataPacket {
 }
 
 /**
- * MySQL JSON columns come back parsed on modern servers, but a column that
- * was written as a string literal arrives as a string. Normalise both.
+ * jsonb columns come back parsed, but a column written as a string literal
+ * arrives as a string. Normalise both.
  */
 function parseConfig(raw: unknown): Record<string, unknown> {
   if (raw && typeof raw === "object") return raw as Record<string, unknown>;
@@ -90,7 +90,7 @@ const COLUMNS = `id, code, name, emoji, tagline, category, duration_seconds,
 /** Every enabled game, in display order. */
 export async function listGames(): Promise<MiniGame[]> {
   const rows = await query<GameRow>(
-    `SELECT ${COLUMNS} FROM mini_games WHERE active = 1 ORDER BY sort_order ASC, id ASC`
+    `SELECT ${COLUMNS} FROM mini_games WHERE active IS TRUE ORDER BY sort_order ASC, id ASC`
   );
   return rows.map(toGame);
 }
@@ -104,7 +104,7 @@ export async function getGameByCode(code: string): Promise<MiniGame | null> {
 
 /** Games keyed by code, for resolving a submitted score sheet in one pass. */
 export async function gamesByCode(): Promise<Map<string, MiniGame>> {
-  const rows = await query<GameRow>(`SELECT ${COLUMNS} FROM mini_games WHERE active = 1`);
+  const rows = await query<GameRow>(`SELECT ${COLUMNS} FROM mini_games WHERE active IS TRUE`);
   return new Map(rows.map((r) => [r.code, toGame(r)]));
 }
 

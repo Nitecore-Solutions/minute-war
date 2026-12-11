@@ -3,7 +3,7 @@ import { verifyToken } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { listGames, pickDailyGames, dailySeed } from "@/lib/games";
 import { getIntSetting } from "@/lib/settings";
-import type { RowDataPacket } from "mysql2/promise";
+import type { RowDataPacket } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -53,7 +53,7 @@ export async function GET(req: Request) {
     }
 
     const runsToday = await query<RowDataPacket & { total: number }>(
-      "SELECT COUNT(*) AS total FROM daily_runs WHERE run_date = ? AND completed = 1",
+      "SELECT COUNT(*) AS total FROM daily_runs WHERE run_date = ? AND completed IS TRUE",
       [today]
     );
 
