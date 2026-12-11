@@ -282,14 +282,19 @@ The database is PostgreSQL. Apply the three SQL files in `backend/db/supabase/`
 All three are idempotent, so re-running them is safe. Do **not** use the old
 `backend/db/migrations/*.sql` files — those are MySQL-only.
 
-Then copy the project's **direct connection string** (Settings → Database →
-Connection string → URI, port 5432). It looks like:
+Then copy the project's **Session pooler** connection string (Settings →
+Database → Connection strings → "Session pooler", port 5432). It looks like:
 
 ```
-postgresql://postgres:PASSWORD@db.<project-ref>.supabase.co:5432/postgres
+postgresql://postgres.<project-ref>:PASSWORD@aws-0-<region>.pooler.supabase.com:5432/postgres
 ```
 
-Treat this like a password: never commit it, and rotate it if it leaks.
+Use the **session** pooler, not the direct `db.<ref>.supabase.co` host: the
+direct host can be IPv6-only, and Render has no IPv6 egress, which produces
+`connect ENETUNREACH ...`. The pooler hostname has IPv4 addresses.
+
+Treat the URL like a password: never commit it, and rotate the password if it
+leaks.
 
 ### 2. Render web service
 
@@ -308,7 +313,7 @@ tab. The important ones:
 
 ```
 NODE_ENV=production
-DATABASE_URL=postgresql://postgres:PASSWORD@db.<project-ref>.supabase.co:5432/postgres
+DATABASE_URL=postgresql://postgres.<project-ref>:PASSWORD@aws-0-<region>.pooler.supabase.com:5432/postgres
 DB_SSL=true
 DB_POOL_SIZE=5
 JWT_SECRET=<32+ random characters>
@@ -326,7 +331,7 @@ Render Free has no shell, so create the admin from your machine with
 
 ```bash
 cd backend
-$env:DATABASE_URL = 'postgresql://postgres:PASSWORD@db.<project-ref>.supabase.co:5432/postgres'
+$env:DATABASE_URL = 'postgresql://postgres.<project-ref>:PASSWORD@aws-0-<region>.pooler.supabase.com:5432/postgres'
 npm run admin:create -- --email owner@minutewar.in --password "use-a-long-password"
 ```
 

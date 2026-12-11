@@ -18,7 +18,11 @@
  * client-reported and are noted as such.
  */
 import { WebSocketServer, WebSocket } from "ws";
+import dns from "node:dns";
 import pg from "pg";
+
+// Render has no IPv6 egress; resolve Supabase to IPv4 first.
+dns.setDefaultResultOrder("ipv4first");
 import { jwtVerify } from "jose";
 import { readFileSync, existsSync } from "node:fs";
 import { randomUUID, randomBytes } from "node:crypto";

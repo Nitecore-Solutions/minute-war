@@ -11,7 +11,11 @@
  * DATABASE_URL is read from the environment; backend/.env.local and
  * backend/.env are loaded as a fallback (they are optional).
  */
+import dns from "node:dns";
 import { existsSync, readFileSync } from "node:fs";
+
+// Render has no IPv6 egress; resolve Supabase to IPv4 first.
+dns.setDefaultResultOrder("ipv4first");
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";

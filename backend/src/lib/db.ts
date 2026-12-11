@@ -1,5 +1,10 @@
 import "server-only";
+import dns from "node:dns";
 import pg, { type Pool, type PoolClient, types } from "pg";
+
+// Render has no IPv6 egress, but Node resolves Supabase hostnames to AAAA
+// first. Without this, every connection attempt dies with ENETUNREACH.
+dns.setDefaultResultOrder("ipv4first");
 
 /**
  * PostgreSQL connection layer (Supabase).
